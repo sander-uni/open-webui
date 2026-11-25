@@ -114,6 +114,7 @@ export const GROUPS = [
 	{ key: 'ninfer', label: 'ninfer', open: true },
 	{ key: 'strata', label: 'Strata', open: true },
 	{ key: 'maya', label: 'Maya', open: true },
+	{ key: 'basalt', label: 'Basalt', open: true },
 	{ key: 'ollama', label: 'Ollama', open: true },
 	{ key: 'toolbox', label: 'Toolbox', open: true },
 	{ key: 'chatgpt', label: 'ChatGPT', open: true },
@@ -133,7 +134,14 @@ export const groupOf = (item: any, state: ManagerState | null): GroupKey => {
 	if (isPreset(item)) return 'presets';
 	const id = managedId(item?.model, state);
 	const engine = id ? state?.ux?.models?.[id]?.engine : null;
-	if (engine === 'ninfer' || engine === 'strata' || engine === 'maya' || engine === 'ollama' || engine === 'toolbox')
+	if (
+		engine === 'ninfer' ||
+		engine === 'strata' ||
+		engine === 'maya' ||
+		engine === 'basalt' ||
+		engine === 'ollama' ||
+		engine === 'toolbox'
+	)
 		return engine;
 	if (String(item?.value ?? '').startsWith('codex/')) return 'chatgpt';
 	return 'cloud';
