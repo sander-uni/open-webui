@@ -13,6 +13,8 @@ import {
 	getChatInterjectionState,
 	getInterjectionState,
 	removeInterjection,
+	REPEAT_DONE,
+	UncertainSend,
 	type InterjectionItem
 } from '$lib/apis/interjections';
 
@@ -103,13 +105,27 @@ export const sendInterjection = async (
 	const usable = files.filter(
 		(f) => f && (f.id || f.url || f.path || (f.type === 'text' && inlineText(f) !== undefined))
 	);
-	const id = await addInterjection(localStorage.token, chatId, messageId, text, usable.map(fileRef), clientId);
+	// merge review r12: a lost answer is asked about again a few times with the same id (the server knows a
+	// repeat); still no answer -> UncertainSend for the caller (the message may have reached the reply)
+	let id: string | null = null;
+	for (let attempt = 0; ; attempt++) {
+		try {
+			id = await addInterjection(localStorage.token, chatId, messageId, text, usable.map(fileRef), clientId);
+			break;
+		} catch (e) {
+			if (!(e instanceof UncertainSend) || !clientId || attempt >= 3) throw e;
+			await new Promise((r) => setTimeout(r, 1000 * 2 ** attempt));
+		}
+	}
+	if (id === REPEAT_DONE) return true;
 	if (!id) return false;
+	const shownId = id;
+	const backHere = new Set((get(returnedInterjections)[chatId] ?? []).map((i) => i.id));
 	pendingInterjections.update((all) =>
-		// merge review r11: a repeated send names one already shown
-		(all[chatId] ?? []).some((p) => p.id === id)
+		// merge review r11: a repeated send names one already shown (r12: or taken back meanwhile)
+		(all[chatId] ?? []).some((p) => p.id === shownId) || taken.has(shownId) || backHere.has(shownId)
 			? all
-			: { ...all, [chatId]: [...(all[chatId] ?? []), { id, chatId, messageId, text, files: usable }] }
+			: { ...all, [chatId]: [...(all[chatId] ?? []), { id: shownId, chatId, messageId, text, files: usable }] }
 	);
 	// The reply may have delivered it or ended while the request was on its way (review C7).
 	if (lastHistory[chatId]) trackInterjections(chatId, lastHistory[chatId]);

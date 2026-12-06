@@ -17,6 +17,9 @@ history is byte-identical. The note itself stays in ctxproxy; ``conv`` + ``n`` f
 from __future__ import annotations
 
 import re
+import hashlib
+import hmac
+import os
 import threading
 import time
 from collections import OrderedDict
@@ -34,8 +37,31 @@ _TEMP_KEYS_MAX = 500
 _temp_lock = threading.Lock()
 
 
+def sign(chat_id, conv) -> Optional[str]:
+    """fork on 0.13.5 (merge review r12, Sol): the server's mark that it wrote this key into this chat's reply.
+    Stored replies can be written by their user (imports, edits), so a key in one opens a summary only with this
+    mark: a forged item, or one copied from another chat, has none that fits."""
+    if not isinstance(chat_id, str) or not chat_id or not _conv(conv):
+        return None
+    try:
+        from open_webui.env import WEBUI_SECRET_KEY as secret
+    except ImportError:  # only where open_webui.env is replaced (some fork tests)
+        secret = os.environ.get('WEBUI_SECRET_KEY')
+    if not secret:
+        return None
+    msg = f'owui-compaction\0{chat_id}\0{conv}'.encode()
+    return hmac.new(str(secret).encode(), msg, hashlib.sha256).hexdigest()[:32]
+
+
+def signed(chat_id, conv, sig) -> bool:
+    good = sign(chat_id, conv)
+    return bool(good and isinstance(sig, str) and hmac.compare_digest(good, sig))
+
+
 def remember_temporary_key(user_id, chat_id, conv) -> None:
-    if not user_id or not isinstance(chat_id, str) or not chat_id.startswith(_TEMPORARY_PREFIXES):
+    """merge review r12 (Sol): every chat now (not only temporary ones): a summary made during a running reply is
+    in the stored reply only when the reply is saved, so its user may open it by this record meanwhile."""
+    if not user_id or not isinstance(chat_id, str) or not chat_id:
         return
     if not _conv(conv):
         return

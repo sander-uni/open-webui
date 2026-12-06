@@ -44,22 +44,37 @@ describe('sending', () => {
 		expect(get(pendingInterjections).c.map((p) => p.id)).toEqual(['i1']);
 	});
 
-	it('a send whose answer is lost says so (uncertain) and a repeat with the same id is shown once', async () => {
-		const { UncertainSend } = await import('$lib/apis/interjections');
-		let lose = true;
+	it('a lost answer is asked about again with the same id; the repeat is shown once', async () => {
+		vi.useFakeTimers();
+		let lose = 1;
 		const fetch = vi.fn(async (_u: string, init?: RequestInit) => {
 			if (init?.method !== 'POST') return json({ accepting: true, pending: [] });
-			if (lose) throw new TypeError('connection reset');
-			return json({ id: 'i9' });
+			if (lose-- > 0) throw new TypeError('connection reset');
+			return json({ id: 'i9', status: 'pending' });
 		});
 		vi.stubGlobal('fetch', fetch);
-		await expect(sendInterjection('c', 'm', 'hi', [], true, 'q-1')).rejects.toBeInstanceOf(UncertainSend);
-		lose = false;
-		expect(await sendInterjection('c', 'm', 'hi', [], true, 'q-1')).toBe(true);
+		const sent = sendInterjection('c', 'm', 'hi', [], true, 'q-1');
+		await vi.advanceTimersByTimeAsync(1100);
+		expect(await sent).toBe(true);
 		expect(await sendInterjection('c', 'm', 'hi', [], true, 'q-1')).toBe(true); // the server named the same one
 		expect(get(pendingInterjections).c.map((p) => p.id)).toEqual(['i9']);
 		const bodies = fetch.mock.calls.map((c) => JSON.parse(String(c[1]?.body)));
 		expect(bodies.every((b) => b.client_id === 'q-1')).toBe(true);
+		vi.useRealTimers();
+	});
+
+	it('no answer after asking again is uncertain; a repeat of a delivered one is done (not shown)', async () => {
+		const { UncertainSend } = await import('$lib/apis/interjections');
+		vi.useFakeTimers();
+		vi.stubGlobal('fetch', vi.fn(async () => { throw new TypeError('down'); }));
+		const sent = sendInterjection('c', 'm', 'hi', [], true, 'q-2');
+		const outcome = expect(sent).rejects.toBeInstanceOf(UncertainSend);
+		await vi.advanceTimersByTimeAsync(8000);
+		await outcome;
+		vi.useRealTimers();
+		vi.stubGlobal('fetch', vi.fn(async () => json({ id: null, status: 'done' })));
+		expect(await sendInterjection('c', 'm', 'hi', [], true, 'q-2')).toBe(true);
+		expect(get(pendingInterjections).c ?? []).toEqual([]);
 	});
 
 	it('a server error on post is uncertain; a refusal (4xx) is not', async () => {

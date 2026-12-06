@@ -189,6 +189,29 @@ def test_a_repeated_send_gets_the_same_interjection():
     assert ij.add('c1', 'm1', 'u1', 'hi', [], 'q-1') == first
     assert len(run.pending) == 1
     assert ij.add('c1', 'm1', 'u2', 'hi', [], 'q-1') is None  # another user: not theirs
-    ij.finish(run)  # the reply ended meanwhile: the repeat still names it (the record settles it)
-    assert ij.add('c1', 'm1', 'u1', 'hi', [], 'q-1') == first
+    taken = ij.take(run)
+    ij.delivered('c1', 'm1', 'u1', taken)
+    assert ij.add('c1', 'm1', 'u1', 'hi', [], 'q-1') == ij.REPEAT_DONE  # delivered: nothing more to do
+    ij.finish(run)
     assert ij.add('c1', 'm1', 'u1', 'new', [], 'q-2') is None  # a new message to an ended reply
+
+
+def test_a_repeat_of_one_that_came_back_is_sent_the_normal_way():
+    """merge review r12: the reply ended before delivering it: the repeat gets 'not taken' and the server
+    forgets its returned copy (no second copy comes back to the input box)."""
+    fresh()
+    run = ij.start('c1', 'm1', 'u1')
+    ij.add('c1', 'm1', 'u1', 'hi', [], 'q-1')
+    ij.finish(run)
+    assert [i['text'] for i in ij.state('c1', 'm1', 'u1')['returned']] == ['hi']
+    assert ij.add('c1', 'm1', 'u1', 'hi', [], 'q-1') is None
+    assert ij.state('c1', 'm1', 'u1')['returned'] == []
+
+
+def test_a_repeat_of_one_taken_back_is_done():
+    fresh()
+    run = ij.start('c1', 'm1', 'u1')
+    first = ij.add('c1', 'm1', 'u1', 'hi', [], 'q-1')
+    assert ij.remove('c1', 'm1', 'u1', first)
+    assert ij.add('c1', 'm1', 'u1', 'hi', [], 'q-1') == ij.REPEAT_DONE
+    assert run.pending == []

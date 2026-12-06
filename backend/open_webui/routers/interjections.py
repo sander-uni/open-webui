@@ -42,6 +42,8 @@ async def add_interjection(chat_id: str, message_id: str, form: InterjectionForm
     interjection_id = interjections.add(chat_id, message_id, user.id, form.text, form.files, form.client_id)
     if interjection_id is None:
         raise HTTPException(status_code=409, detail='This reply takes no more messages')
+    if interjection_id == interjections.REPEAT_DONE:
+        return {'id': None, 'status': 'done'}  # merge review r12: nothing more to do in the browser
     if interjection_id == interjections.FULL:
         # 0.3.5 (review C10): not "this reply takes none": the browser keeps the message
         raise HTTPException(
@@ -49,7 +51,7 @@ async def add_interjection(chat_id: str, message_id: str, form: InterjectionForm
             detail=f'{interjections.MAX_PENDING} messages are already waiting for the next step. '
             'Wait until they are delivered, or take one back.',
         )
-    return {'id': interjection_id}
+    return {'id': interjection_id, 'status': 'pending'}
 
 
 class AckForm(BaseModel):

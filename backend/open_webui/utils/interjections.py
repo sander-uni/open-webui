@@ -345,6 +345,7 @@ def ack_returned(chat_id: str, message_id: str, user_id: str, ids: list) -> int:
 
 
 FULL = 'full'
+REPEAT_DONE = 'repeat-done'  # merge review r12: a repeated send of one already delivered or taken back
 
 
 def add(
@@ -352,13 +353,24 @@ def add(
 ) -> Optional[str]:
     """Queue a message for the next step. None when this reply takes none (no tools, or done);
     FULL when MAX_PENDING messages are already waiting (0.3.5, review C10: told apart).
-    merge review r11: a client_id this reply already took returns that interjection's id (a repeated send),
-    also when the reply takes no more messages: the server's record then settles it."""
+    merge review r11: a client_id this reply already took is a repeated send (the browser lost the answer):
+    r12: still waiting -> its id; delivered or taken back -> REPEAT_DONE (nothing more to do); came back
+    because the reply ended -> None, and it is forgotten here, so the browser sends it the normal way."""
     with _lock:
         key = (chat_id, message_id)
         known = _known.get(key)
         if client_id and known is not None and known[0] == user_id and client_id in _client_ids.get(key, {}):
-            return _client_ids[key][client_id]
+            item_id = _client_ids[key][client_id]
+            run = _run_for(chat_id, message_id, user_id)
+            if run is not None and any(i.id == item_id for i in run.in_flight + run.pending):
+                return item_id
+            kept = _returned.get(key)
+            if kept is not None and kept.user_id == user_id and any(i.id == item_id for i in kept.items):
+                kept.items = [i for i in kept.items if i.id != item_id]
+                if not kept.items:
+                    del _returned[key]
+                return None
+            return REPEAT_DONE
         run = _run_for(chat_id, message_id, user_id)
         if run is None or not run.accepting:
             return None

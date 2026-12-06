@@ -230,12 +230,15 @@ _COMPACTION_TYPE = 'open_webui:ctxproxy_compaction'  # utils/compaction_steps.py
 _CONV_KEY = re.compile(r'^[0-9a-f]{1,64}$')
 
 
-def _compaction_key(output, n: int) -> str | None:
-    """The ctxproxy conversation key of compaction #n in a stored reply's output."""
+def _compaction_key(output, n: int, chat_id: str) -> str | None:
+    """The ctxproxy conversation key of compaction #n in a stored reply's output. merge review r12 (Sol): only
+    with the server's mark for this chat (a user can write their own replies' output)."""
+    from open_webui.utils.compaction_steps import signed
+
     for item in reversed(output if isinstance(output, list) else []):
         if isinstance(item, dict) and item.get('type') == _COMPACTION_TYPE and item.get('n') == n:
             conv = item.get('conv')
-            if isinstance(conv, str) and _CONV_KEY.match(conv):
+            if isinstance(conv, str) and _CONV_KEY.match(conv) and signed(chat_id, conv, item.get('sig')):
                 return conv
     return None
 
@@ -247,17 +250,22 @@ async def get_compaction(chat_id: str, message_id: str, n: int, conv: str = '', 
     reported it when it compacted). Temporary chats are never stored: the key the browser passes
     must be one this server recorded for that user and chat when the compaction happened (0.3.5,
     review C1: before, any well-formed key was accepted)."""
-    if chat_id.startswith(_TEMPORARY_PREFIXES):
-        from open_webui.utils.compaction_steps import temporary_key_allowed
+    from open_webui.utils.compaction_steps import temporary_key_allowed
 
-        key = conv if _CONV_KEY.match(conv) and temporary_key_allowed(user.id, chat_id, conv) else None
+    # merge review r12 (Sol): a key this server recorded for this user and chat when the compaction happened
+    # (temporary chats, and any chat while its reply still runs: not stored yet)
+    recorded = conv if _CONV_KEY.match(conv) and temporary_key_allowed(user.id, chat_id, conv) else None
+    if chat_id.startswith(_TEMPORARY_PREFIXES):
+        key = recorded
     else:
         from open_webui.models.chats import Chats  # here, so this router imports on its own
 
         if user.role != 'admin' and await Chats.get_chat_by_id_and_user_id(chat_id, user.id) is None:
             raise HTTPException(status_code=404, detail='Chat not found')
-        message = await Chats.get_message_by_id_and_message_id(chat_id, message_id)
-        key = _compaction_key((message or {}).get('output'), n)
+        key = recorded
+        if not key:
+            message = await Chats.get_message_by_id_and_message_id(chat_id, message_id)
+            key = _compaction_key((message or {}).get('output'), n, chat_id)
     if not key:
         raise HTTPException(status_code=404, detail=f'This reply has no compaction #{n}.')
     try:

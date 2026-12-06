@@ -3835,18 +3835,6 @@
 	// over; one still uploading is waited for
 	const failedEntry = (m: any) => !!m?.error || (m?.files ?? []).some((file: any) => file?.status === 'error');
 	const uploadingEntry = (m: any) => (m?.files ?? []).some((file: any) => file?.status === 'uploading');
-	// merge review r11 (Sol): a send whose answer was lost is asked again a little later (same id)
-	const queueRetryTimers = new Map<string, ReturnType<typeof setTimeout>>();
-	const retryQueueLater = (targetChatId: string) => {
-		if (queueRetryTimers.has(targetChatId)) return;
-		queueRetryTimers.set(
-			targetChatId,
-			setTimeout(() => {
-				queueRetryTimers.delete(targetChatId);
-				void processNextInQueue(targetChatId);
-			}, 5000)
-		);
-	};
 
 	const processNextInQueue = async (targetChatId: string) => {
 		if (processingQueueChats.has(targetChatId)) {
@@ -3870,39 +3858,6 @@
 			chatRequestQueues.update((q) => ({ ...q, [targetChatId]: [...back, ...(q[targetChatId] ?? [])] }));
 		};
 		try {
-			// merge review r11 (Sol): a message whose send may have reached a reply is first asked about again with
-			// the same id (the server recognises it): taken, or not taken (then the normal way below)
-			for (;;) {
-				const head = ($chatRequestQueues[targetChatId] ?? []).find((m) => !failedEntry(m));
-				if (!head?.postedTo || $chatId !== targetChatId) break;
-				chatRequestQueues.update((q) => ({
-					...q,
-					[targetChatId]: (q[targetChatId] ?? []).filter((m) => m.id !== head.id)
-				}));
-				unsent = [head];
-				let took = false;
-				try {
-					took = await sendInterjection(targetChatId, head.postedTo, head.prompt, head.files ?? [], true, head.id);
-				} catch (error) {
-					if (error instanceof UncertainSend) {
-						putBack();
-						retryQueueLater(targetChatId);
-						return;
-					}
-					toast.error(`${error}`);
-					keepUnsent(targetChatId, head.prompt, head.files ?? []);
-					unsent = [];
-					continue;
-				}
-				if (took) {
-					unsent = [];
-					continue;
-				}
-				unsent = [{ ...head, postedTo: undefined }];
-				putBack();
-				break;
-			}
-			if ($chatId !== targetChatId) return;
 			// fork on 0.13.5 (merge review, Gemini 012 1.2 + 013 7): a running reply that takes interjections
 			// gets the queued messages at its next step (any chat: side and folder tabs, temporary chats);
 			// otherwise Open WebUI's own handling: its backend queue, or wait for the reply's end
@@ -3968,11 +3923,16 @@
 					}
 				} catch (error) {
 					if (error instanceof UncertainSend) {
-						// merge review r11 (Sol): the server may have it: it stays first in the queue and is asked
-						// about again with the same id, never given back as unsent
-						unsent = [{ ...unsent[0], postedTo: lastMessage.id }, ...unsent.slice(1)];
+						// merge review r12: no answer even after asking again with the same id: it may have reached
+						// the reply, so it is neither given back as unsent nor sent again by itself; it stays in the
+						// queue as failed (the user decides), the ones behind it go on
+						toast.error($i18n.t('A message may not have reached the reply. Check it before sending it again.'));
+						unsent = [
+							{ ...unsent[0], error: $i18n.t('May have reached the reply; check before sending again.') },
+							...unsent.slice(1)
+						];
 						putBack();
-						retryQueueLater(targetChatId);
+						queueRecheck.add(targetChatId);
 						return;
 					}
 					// merge review r10 (Sol + Gemini 017): an interjection the server refused comes back to the input

@@ -66,6 +66,8 @@ export const ackReturnedInterjections = async (
 /** fork on 0.13.5 (merge review r11): the server may have taken it (no answer, or a server error): send it
  * again later with the same client id, never give it back as unsent. */
 export class UncertainSend extends Error {}
+/** merge review r12: a repeated send of one already delivered or taken back: nothing more to do. */
+export const REPEAT_DONE = 'repeat-done';
 
 /** Returns the new id, or null when the reply takes no message (no tools, or already finishing).
  * merge review r11: clientId makes a repeated send return the same interjection. */
@@ -77,6 +79,7 @@ export const addInterjection = async (
 	files: object[],
 	clientId?: string
 ): Promise<string | null> => {
+	// returns the id, null (not taken), or REPEAT_DONE
 	let res: Response;
 	try {
 		res = await fetch(url(chatId, messageId), {
@@ -97,6 +100,8 @@ export const addInterjection = async (
 		body = {};
 	}
 	if (!res.ok) throw body?.detail ?? `HTTP ${res.status}`;
+	if (body?.status === 'done') return REPEAT_DONE;
+	if (typeof body?.id !== 'string' || !body.id) throw new UncertainSend('no id in the answer');
 	return body.id;
 };
 
