@@ -28,7 +28,7 @@ export function toolCallIds(
 
 /** Saved chats and tools can hold anything; Image and FileItem expect strings. */
 export function isDisplayableFile(file: ToolFile | null | undefined): boolean {
-	if (!file || typeof file !== 'object' || !['image', 'file'].includes(file.type ?? '')) return false;
+	if (!file || typeof file !== 'object' || !['image', 'video', 'file'].includes(file.type ?? '')) return false;
 	const optional = (value: unknown) => value == null || typeof value === 'string';
 	// A picture needs its url; a plain attachment can open by id.
 	const located = file.type === 'image' ? !!file.url : !!file.url || (typeof file.id === 'string' && !!file.id);
