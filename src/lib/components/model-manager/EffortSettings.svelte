@@ -112,8 +112,8 @@
 				: $i18n.t('Six levels, each a thinking budget (sent to the service, and enforced here).');
 	const defaultOf = (m: EffortModel, name: string) => m.defaults.levels.find((lv) => lv.name === name);
 	const btn =
-		'rounded-lg border border-gray-200/70 px-2.5 py-1 text-xs text-gray-700 transition hover:bg-gray-100 disabled:opacity-50 dark:border-white/[0.08] dark:text-gray-300 dark:hover:bg-white/[0.05]';
-	const field = 'rounded border border-gray-200/70 bg-transparent p-1 dark:border-white/[0.08]';
+		'rounded-lg border border-base-200/70 px-2.5 py-1 text-xs text-base-700 transition hover:bg-base-100 disabled:opacity-50 dark:border-white/[0.08] dark:text-base-300 dark:hover:bg-base-0/[0.05]';
+	const field = 'rounded border border-base-200/70 bg-transparent p-1 dark:border-white/[0.08]';
 </script>
 
 <div class="space-y-2">
@@ -126,22 +126,22 @@
 	{#each entries as m (m.id)}
 		{@const d = drafts[m.id]}
 		{#if d}
-			<details class="rounded-xl border border-gray-100/70 bg-gray-50/50 px-3 py-2.5 dark:border-white/[0.05] dark:bg-white/[0.02]">
+			<details class="rounded-xl border border-base-100/70 bg-base-50/50 px-3 py-2.5 dark:border-white/[0.05] dark:bg-base-0/[0.02]">
 				<summary class="cursor-pointer select-none">
 					<span class="font-medium break-all">{m.name}</span>
-					{#if m.name !== m.id}<span class="text-xs text-gray-500"> · {m.id}</span>{/if}
-					<span class="text-xs text-gray-500"> · {$i18n.t('default')} {m.default}{m.edited ? ` · ${$i18n.t('edited')}` : ''}</span>
+					{#if m.name !== m.id}<span class="text-xs text-base-500"> · {m.id}</span>{/if}
+					<span class="text-xs text-base-500"> · {$i18n.t('default')} {m.default}{m.edited ? ` · ${$i18n.t('edited')}` : ''}</span>
 				</summary>
 				<div class="mt-2 space-y-2 text-xs">
 					<p>{kindText(m)}</p>
-					{#if m.source}<p class="text-gray-500">{$i18n.t('Found from')}: {m.source}{m.aliases && Object.keys(m.aliases).length ? ` · ${Object.entries(m.aliases).map(([a, b]) => `${a} = ${b}`).join(', ')}` : ''}</p>{/if}
+					{#if m.source}<p class="text-base-500">{$i18n.t('Found from')}: {m.source}{m.aliases && Object.keys(m.aliases).length ? ` · ${Object.entries(m.aliases).map(([a, b]) => `${a} = ${b}`).join(', ')}` : ''}</p>{/if}
 					<label class="flex items-center gap-2">
 						{$i18n.t('Default level')}
 						<select class={field} bind:value={d.default}>
 							{#each d.levels as lv (lv.name)}<option value={lv.name}>{lv.name}</option>{/each}
 						</select>
 						{#if m.defaults.default && m.defaults.default !== d.default}
-							<span class="text-gray-500">({$i18n.t('default')}: {m.defaults.default})</span>
+							<span class="text-base-500">({$i18n.t('default')}: {m.defaults.default})</span>
 						{/if}
 					</label>
 					{#if m.kind !== 'native'}
@@ -154,9 +154,9 @@
 										{#if m.budgets}
 											<input class="w-28 {field}" type="text" inputmode="numeric" bind:value={lv.budget}
 												aria-label={`${lv.name}: ${$i18n.t('thinking budget in tokens')}`} />
-											<span class="text-gray-500">{$i18n.t('tokens')}{def && String(def.budget) !== lv.budget ? ` (${$i18n.t('default')} ${def.budget})` : ''}</span>
+											<span class="text-base-500">{$i18n.t('tokens')}{def && String(def.budget) !== lv.budget ? ` (${$i18n.t('default')} ${def.budget})` : ''}</span>
 										{:else}
-											<span class="text-gray-500">{$i18n.t("The engine's own thinking budget applies (no budget per request).")}</span>
+											<span class="text-base-500">{$i18n.t("The engine's own thinking budget applies (no budget per request).")}</span>
 										{/if}
 									</label>
 									{#if m.kind === 'template' && def?.sentence != null}
@@ -164,7 +164,7 @@
 											aria-label={`${lv.name}: ${$i18n.t('sentence the model is given')}`}
 											placeholder={$i18n.t('No sentence (the template adds none at this level)')}></textarea>
 										{#if def && (def.sentence ?? '') !== lv.sentence}
-											<button type="button" class="text-gray-500 underline" on:click={() => (lv.sentence = def.sentence ?? '')}>
+											<button type="button" class="text-base-500 underline" on:click={() => (lv.sentence = def.sentence ?? '')}>
 												{$i18n.t("Use the template's own sentence")}</button>
 										{/if}
 									{/if}
@@ -176,7 +176,7 @@
 						{$i18n.t('Compact by')}
 						<input class="w-28 {field}" type="text" inputmode="numeric" bind:value={d.cap}
 							placeholder={$i18n.t('no cap')} aria-label={$i18n.t('Compaction cap in tokens')} />
-						<span class="text-gray-500">{$i18n.t('tokens at the latest (empty = no cap)')}</span>
+						<span class="text-base-500">{$i18n.t('tokens at the latest (empty = no cap)')}</span>
 					</label>
 					<div class="flex flex-wrap gap-2">
 						<button type="button" class={btn} disabled={busy[m.id] || JSON.stringify(d) === saved[m.id]}

@@ -35,7 +35,7 @@
 		{#if failed.has(failureKey(file))}
 			<button
 				type="button"
-				class="inline-flex h-[1.6875rem] items-center gap-1.5 rounded-lg border border-gray-100/50 bg-gray-50/40 px-2 text-xs text-gray-500 hover:text-gray-700 dark:border-white/[0.04] dark:bg-white/[0.03] dark:text-gray-400 dark:hover:text-gray-300"
+				class="inline-flex h-[1.6875rem] items-center gap-1.5 rounded-lg border border-base-100/50 bg-base-50/40 px-2 text-xs text-base-500 hover:text-base-700 dark:border-white/[0.04] dark:bg-base-0/[0.03] dark:text-base-400 dark:hover:text-base-300"
 				data-cy="media-unavailable"
 				on:click={() => retry(file)}
 			>

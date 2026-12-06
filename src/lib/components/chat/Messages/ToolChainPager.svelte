@@ -218,7 +218,7 @@
 <div class="tool-chain-window" data-total-steps={totalSteps} data-hidden-steps={hiddenSteps}>
 	<div bind:this={marker} class="tool-chain-page-boundary">
 		{#if totalSteps > pageSize}
-			<div class="flex flex-wrap items-center justify-between gap-2 py-2 text-xs text-gray-500">
+			<div class="flex flex-wrap items-center justify-between gap-2 py-2 text-xs text-base-500">
 				<span aria-live="polite">
 					{$i18n.t('Showing {{COUNT}} of {{TOTAL}} steps', {
 						COUNT: number(totalSteps - hiddenSteps),
@@ -236,7 +236,7 @@
 					{#if hiddenSteps > 0}
 						<button
 							type="button"
-							class="hover:text-gray-700 dark:hover:text-gray-300 underline"
+							class="hover:text-base-700 dark:hover:text-base-300 underline"
 							disabled={loading}
 							on:click={loadEarlier}
 						>
@@ -248,7 +248,7 @@
 					{#if hiddenSteps > pageSize}
 						<button
 							type="button"
-							class="hover:text-gray-700 dark:hover:text-gray-300 underline"
+							class="hover:text-base-700 dark:hover:text-base-300 underline"
 							disabled={loading}
 							on:click={showAll}
 						>
@@ -258,14 +258,14 @@
 					{#if visibleSteps > pageSize}
 						<button
 							type="button"
-							class="hover:text-gray-700 dark:hover:text-gray-300 underline"
+							class="hover:text-base-700 dark:hover:text-base-300 underline"
 							on:click={showRecent}>{$i18n.t('Show recent steps')}</button
 						>
 					{/if}
 				</div>
 				{#if summaryParts.length}
 					<!-- prettier-ignore -->
-					<div class="tool-chain-hidden-summary basis-full text-gray-400 dark:text-gray-500">{#each summaryParts as part, index}<span class={part.error ? 'text-red-500 dark:text-red-400' : ''}>{index > 0 ? ' · ' : ''}{part.text}</span>{/each}</div>
+					<div class="tool-chain-hidden-summary basis-full text-base-400 dark:text-base-500">{#each summaryParts as part, index}<span class={part.error ? 'text-red-500 dark:text-red-400' : ''}>{index > 0 ? ' · ' : ''}{part.text}</span>{/each}</div>
 				{/if}
 			</div>
 		{/if}

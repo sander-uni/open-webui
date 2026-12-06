@@ -151,13 +151,18 @@ const deliveredIds = (message: any): Set<string> => {
 	return ids;
 };
 
+/** merge review r4: the server keeps only file references; make them records the input box can show
+ * (an uploaded file's url is its id, as after an upload). */
+const composerFile = (f: any) =>
+	f?.type === 'filesystem' ? f : { ...f, url: f?.url ?? f?.id ?? '', status: 'uploaded' };
+
 const fromServer = (chatId: string, messageId: string, items: InterjectionItem[] = [], reason?: PendingInterjection['reason']) =>
 	items.map((i) => ({
 		id: i.id,
 		chatId,
 		messageId,
 		text: i.text ?? '',
-		files: i.files ?? [],
+		files: (i.files ?? []).map(composerFile),
 		...(reason ? { reason, serverHeld: true } : {})
 	}));
 
@@ -182,6 +187,9 @@ const settle = async (chatId: string, messageId: string, local: PendingInterject
 			return fresh.length ? { ...all, [chatId]: [...(all[chatId] ?? []), ...fresh] } : all;
 		});
 	}
+	// merge review r4: the browser's own copy has the complete attachment records
+	const own = new Map(local.map((i) => [i.id, i]));
+	returned = returned.map((i) => (own.has(i.id) ? { ...i, files: own.get(i.id)!.files } : i));
 	const have = new Set([...returned.map((i) => i.id), ...waiting]);
 	addReturned(chatId, [
 		...returned,

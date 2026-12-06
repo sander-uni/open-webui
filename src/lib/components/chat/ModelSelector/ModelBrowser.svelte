@@ -283,9 +283,9 @@
 		role="dialog"
 		aria-label={$i18n.t('More models')}
 		data-model-browser
-		class="fixed z-[9999] flex flex-col bg-white text-gray-800 shadow-2xl outline-hidden dark:bg-gray-850 dark:text-gray-100 {narrow
+		class="fixed z-[9999] flex flex-col bg-base-0 text-base-800 shadow-2xl outline-hidden dark:bg-base-850 dark:text-base-100 {narrow
 			? 'inset-0'
-			: 'rounded-xl border border-gray-200 dark:border-gray-700'}"
+			: 'rounded-xl border border-base-200 dark:border-base-700'}"
 		style={narrow ? '' : `left:${box.x}px;top:${box.y}px;width:${box.w}px;height:${box.h}px;`}
 	>
 		<!-- svelte-ignore a11y-no-static-element-interactions -->
@@ -302,7 +302,7 @@
 			<div class="min-w-0 flex-1 truncate text-sm font-medium">{$i18n.t('More models')}</div>
 			<button
 				type="button"
-				class="focus-ring flex size-8 items-center justify-center rounded-lg text-gray-500 transition hover:bg-gray-100 hover:text-gray-800 dark:text-gray-400 dark:hover:bg-gray-800 dark:hover:text-gray-100 pointer-coarse:size-10"
+				class="focus-ring flex size-8 items-center justify-center rounded-lg text-base-500 transition hover:bg-base-100 hover:text-base-800 dark:text-base-400 dark:hover:bg-base-800 dark:hover:text-base-100 pointer-coarse:size-10"
 				aria-label={$i18n.t('Close')}
 				on:pointerdown|stopPropagation
 				on:click={onClose}
@@ -314,14 +314,14 @@
 		<div class="flex shrink-0 flex-col gap-1.5 px-2.5 pb-1.5">
 			<LoadedNow bind:showConfirm={confirmUnload} />
 			<div
-				class="flex h-9 items-center gap-2 rounded-xl border border-gray-100 px-2.5 dark:border-gray-800"
+				class="flex h-9 items-center gap-2 rounded-xl border border-base-100 px-2.5 dark:border-base-800"
 			>
 				<Search className="size-3.5 shrink-0" strokeWidth="2" />
 				<input
 					id="model-browser-search"
 					bind:value={search}
 					on:input={onInput}
-					class="w-full bg-transparent text-sm outline-hidden placeholder:text-gray-400 dark:placeholder:text-gray-500"
+					class="w-full bg-transparent text-sm outline-hidden placeholder:text-base-400 dark:placeholder:text-base-500"
 					placeholder={$i18n.t('Search a model')}
 					autocomplete="off"
 					autocapitalize="off"
@@ -336,7 +336,7 @@
 			{#if searching}
 				<div class="sr-only" aria-live="polite">{$i18n.t('{{count}} items', { count: results.length })}</div>
 				{#if results.length === 0}
-					<div class="px-3 py-2 text-sm text-gray-500 dark:text-gray-400">
+					<div class="px-3 py-2 text-sm text-base-500 dark:text-base-400">
 						{$i18n.t('No results found')}
 					</div>
 				{/if}
@@ -365,7 +365,7 @@
 					{#if row.group}
 						<button
 							type="button"
-							class="focus-ring sticky top-0 z-[1] flex min-h-8 w-full items-center gap-1.5 rounded-lg bg-white px-2 text-left text-[0.8125rem] font-medium text-gray-600 transition hover:bg-gray-50 dark:bg-gray-850 dark:text-gray-300 dark:hover:bg-gray-800 pointer-coarse:min-h-11 {keyed && cursor === index
+							class="focus-ring sticky top-0 z-[1] flex min-h-8 w-full items-center gap-1.5 rounded-lg bg-base-0 px-2 text-left text-[0.8125rem] font-medium text-base-600 transition hover:bg-base-50 dark:bg-base-850 dark:text-base-300 dark:hover:bg-base-800 pointer-coarse:min-h-11 {keyed && cursor === index
 								? 'outline-2 -outline-offset-2 outline-blue-500'
 								: ''}"
 							aria-expanded={!!open[row.group.key]}
@@ -383,7 +383,7 @@
 								<ChevronRight className="size-3" strokeWidth="2.5" />
 							{/if}
 							<span>{$i18n.t(row.group.label)}</span>
-							<span class="text-[0.6875rem] font-normal tabular-nums text-gray-400 dark:text-gray-500"
+							<span class="text-[0.6875rem] font-normal tabular-nums text-base-400 dark:text-base-500"
 								>{row.group.items.length}</span
 							>
 						</button>
@@ -413,7 +413,7 @@
 
 		{#if experimentalCount > 0}
 			<div
-				class="flex shrink-0 items-center justify-end gap-2 border-t border-gray-100 px-3 py-1.5 text-xs text-gray-500 dark:border-gray-800 dark:text-gray-400"
+				class="flex shrink-0 items-center justify-end gap-2 border-t border-base-100 px-3 py-1.5 text-xs text-base-500 dark:border-base-800 dark:text-base-400"
 			>
 				<span>{$i18n.t('Show experimental')} ({experimentalCount})</span>
 				<Switch

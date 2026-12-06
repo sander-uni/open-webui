@@ -73,19 +73,19 @@
 </script>
 
 <form class="flex h-full flex-col gap-4 text-sm" on:submit|preventDefault={save}>
-	<h2 class="font-medium text-gray-900 dark:text-white">
+	<h2 class="font-medium text-base-900 dark:text-white">
 		{$i18n.t('settings.admin.custom.title')}
 	</h2>
 	<nav
 		aria-label={$i18n.t('Custom settings categories')}
-		class="border-b border-gray-200 dark:border-gray-700"
+		class="border-b border-base-200 dark:border-base-700"
 	>
 		<button
 			type="button"
 			aria-current={category === 'tool-chain' ? 'page' : undefined}
 			on:click={() => (category = 'tool-chain')}
 			class="px-2 py-2 {category === 'tool-chain'
-				? 'border-b-2 border-gray-900 dark:border-white'
+				? 'border-b-2 border-base-900 dark:border-white'
 				: ''}"
 		>
 			{$i18n.t('settings.admin.custom.toolChainDisplay.label')}
@@ -95,7 +95,7 @@
 			aria-current={category === 'filesystem' ? 'page' : undefined}
 			on:click={() => (category = 'filesystem')}
 			class="px-2 py-2 {category === 'filesystem'
-				? 'border-b-2 border-gray-900 dark:border-white'
+				? 'border-b-2 border-base-900 dark:border-white'
 				: ''}"
 		>
 			{$i18n.t('settings.admin.custom.filesystem.label')}
@@ -129,7 +129,7 @@
 								on:change={() => (saved = false)}
 							/>
 						</div>
-						<p class="mt-1 text-xs text-gray-500">
+						<p class="mt-1 text-xs text-base-500">
 							{$i18n.t(
 								'Start with recent steps and load earlier steps as needed. Turning this off displays the entire chain.'
 							)}
@@ -147,9 +147,9 @@
 							step="1"
 							required
 							bind:value={display.page_size}
-							class="mt-1 block w-24 rounded-lg border border-gray-200 bg-transparent px-2 py-1 dark:border-gray-700"
+							class="mt-1 block w-24 rounded-lg border border-base-200 bg-transparent px-2 py-1 dark:border-base-700"
 						/>
-						<p class="mt-1 text-xs text-gray-500">
+						<p class="mt-1 text-xs text-base-500">
 							{$i18n.t(
 								'10–500 steps. Smaller pages reduce browser work. Calls keep their results and related reasoning together.'
 							)}
@@ -167,7 +167,7 @@
 							on:change={() => (saved = false)}
 						/>
 					</div>
-					<p class="text-xs text-gray-500">
+					<p class="text-xs text-base-500">
 						{$i18n.t(
 							'Applies to all users and existing chats when opened or refreshed. Changes apply immediately in this browser.'
 						)}
@@ -177,13 +177,13 @@
 		{/if}
 	</div>
 	<div class="flex items-center justify-end gap-3">
-		{#if saved}<span role="status" class="text-xs text-gray-500"
+		{#if saved}<span role="status" class="text-xs text-base-500"
 				>{$i18n.t('Settings saved successfully!')}</span
 			>{/if}
 		<button
 			type="submit"
 			disabled={loading || saving || !!loadError}
-			class="rounded-lg bg-gray-900 px-4 py-2 text-white disabled:opacity-50 dark:bg-white dark:text-black"
+			class="rounded-lg bg-base-900 px-4 py-2 text-white disabled:opacity-50 dark:bg-base-0 dark:text-black"
 		>
 			{saving ? $i18n.t('Saving...') : $i18n.t('Save')}
 		</button>

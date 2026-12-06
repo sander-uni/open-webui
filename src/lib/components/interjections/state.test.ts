@@ -188,4 +188,22 @@ describe('0.13.5 merge review', () => {
 		const body = JSON.parse(String(fetch.mock.calls[0][1]?.body));
 		expect(body.files.map((f: any) => f.content)).toEqual(['PAGE', 'NOTES']);
 	});
+
+	it('returned attachments are records the input box can show', async () => {
+		vi.stubGlobal('fetch', vi.fn(async () => json({ accepting: false, pending: [],
+			returned: [{ id: 'r', text: 'x', files: [{ type: 'image', id: 'f1', name: 'a.png', content_type: 'image/png' }] }] })));
+		await syncInterjections('c9', { currentId: 'm', messages: { m: { role: 'assistant', done: true, output: [] } } });
+		const [back] = takeReturned('c9');
+		expect(back.files[0]).toMatchObject({ id: 'f1', url: 'f1', status: 'uploaded' });
+	});
+
+	it('a message this browser sent comes back with its own complete attachments', async () => {
+		vi.stubGlobal('fetch', vi.fn(async () => json({ accepting: false, pending: [],
+			returned: [{ id: 'a', text: 't-a', files: [{ type: 'image', id: 'f1' }] }] })));
+		const full = { type: 'image', id: 'f1', url: 'f1', name: 'a.png', size: 9, status: 'uploaded' };
+		pendingInterjections.set({ c: [{ ...item('a'), files: [full] }] });
+		trackInterjections('c', { messages: { m: { done: true, output: [] } } });
+		await vi.waitFor(() => expect(get(returnedInterjections).c?.length).toBe(1));
+		expect(get(returnedInterjections).c[0].files[0]).toEqual(full);
+	});
 });

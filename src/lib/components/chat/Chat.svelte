@@ -4994,50 +4994,53 @@
 		if (!bridgeRequest) {
 			const running = history.currentId ? history.messages[history.currentId] : null;
 			if (running?.role === 'assistant' && !running.done) {
-				// fork on 0.13.5 (merge review r2): chat, history and draft are taken before any wait, so a
-				// chat opened meanwhile is never cleared, sent into or given this draft's attachments
+				// fork on 0.13.5 (merge review r2-r4): this draft leaves the input box before any wait, so
+				// what is typed or attached meanwhile stays there; chat and history are taken too, so a chat
+				// opened meanwhile is never cleared, sent into or given this draft's attachments
 				const sentChat = $chatId;
 				const sentHistory = history;
 				const draftText = userPrompt ?? '';
 				const draftFiles = files;
+				messageInput?.setText('');
+				prompt = '';
+				files = [];
 				const moved = () => $chatId !== sentChat || history !== sentHistory;
-				const accepting = await acceptsInterjections(sentChat, running.id);
-				// merge review r3: whatever the answer, a chat opened meanwhile is left alone
-				if (moved()) {
+				const giveBack = () => {
 					keepUnsent(sentChat, draftText, draftFiles);
-					return { status: 'rejected' };
+					return { status: 'rejected' as const };
+				};
+				let accepting = false;
+				try {
+					accepting = await acceptsInterjections(sentChat, running.id);
+				} catch {
+					accepting = false;
 				}
+				if (moved()) return giveBack();
 				if (accepting) {
-					// fork 0.3.5 (review C8): take this draft out of the composer now, so typing or
-					// attaching during the upload wait / request is never erased afterwards.
-					messageInput?.setText('');
-					prompt = '';
-					files = [];
 					try {
 						if (await sendInterjection(sentChat, running.id, draftText, draftFiles, true)) {
 							return { status: 'rejected' };
 						}
 					} catch (e) {
 						toast.error(`${e}`);
-						keepUnsent(sentChat, draftText, draftFiles);
-						return { status: 'rejected' };
+						return giveBack();
 					}
-					if (moved()) {
-						keepUnsent(sentChat, draftText, draftFiles);
-						return { status: 'rejected' };
-					}
-					// The reply stopped taking messages meanwhile: Open WebUI's own queue takes this draft.
-					// fork on 0.13.5 (merge review): what was typed since stays in the composer.
-					const last = history.currentId ? history.messages[history.currentId] : null;
-					if (last?.role === 'assistant' && !last.done && !usesBackendQueue(draftFiles)) {
-						chatRequestQueues.update((q) => ({
-							...q,
-							[sentChat]: [...(q[sentChat] ?? []), { id: uuidv4(), prompt: draftText, files: draftFiles }]
-						}));
-						return { status: 'rejected' };
-					}
-					return (await submitPrompt(draftText, draftFiles)) ?? { status: 'rejected' };
+					if (moved()) return giveBack();
 				}
+				// Not taken by the reply: Open WebUI's own queue takes this draft (never stopping the reply).
+				const last = history.currentId ? history.messages[history.currentId] : null;
+				const stillRunning = last?.role === 'assistant' && !last.done;
+				if (
+					draftFiles.some((file) => ['uploading', 'error'].includes(file?.status)) ||
+					(stillRunning && !usesBackendQueue(draftFiles))
+				) {
+					chatRequestQueues.update((q) => ({
+						...q,
+						[sentChat]: [...(q[sentChat] ?? []), { id: uuidv4(), prompt: draftText, files: draftFiles }]
+					}));
+					return { status: 'rejected' };
+				}
+				return (await submitPrompt(draftText, draftFiles)) ?? { status: 'rejected' };
 			}
 		}
 

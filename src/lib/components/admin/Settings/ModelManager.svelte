@@ -478,7 +478,7 @@
 			loading: 'bg-amber-400 animate-pulse',
 			unloading: 'bg-amber-400 animate-pulse',
 			error: 'bg-red-500'
-		}[status?.phase as string] ?? 'bg-gray-400';
+		}[status?.phase as string] ?? 'bg-base-400';
 	$: vram = status?.vram;
 	$: ram = status?.ram;
 </script>
@@ -498,9 +498,9 @@
 			{#if loadingFirst}<p>{$i18n.t('Checking the model service…')}</p>{/if}
 			{#if unreachable}<p class="text-red-600">{unreachable}</p>{/if}
 		</div>
-		<button type="button" class="rounded-lg border border-gray-200/70 px-2.5 py-1 text-xs text-gray-700 transition hover:bg-gray-100 disabled:opacity-50 dark:border-white/[0.08] dark:text-gray-300 dark:hover:bg-white/[0.05]" on:click={refresh}>{$i18n.t('Refresh status')}</button>
+		<button type="button" class="rounded-lg border border-base-200/70 px-2.5 py-1 text-xs text-base-700 transition hover:bg-base-100 disabled:opacity-50 dark:border-white/[0.08] dark:text-base-300 dark:hover:bg-base-0/[0.05]" on:click={refresh}>{$i18n.t('Refresh status')}</button>
 		{#if status}
-			<div class="rounded-xl border border-gray-100/70 bg-gray-50/50 px-3 py-2.5 dark:border-white/[0.05] dark:bg-white/[0.02] space-y-1">
+			<div class="rounded-xl border border-base-100/70 bg-base-50/50 px-3 py-2.5 dark:border-white/[0.05] dark:bg-base-0/[0.02] space-y-1">
 			<p class="flex items-center gap-2 font-medium"><span class="size-2 shrink-0 rounded-full {phaseColor}"></span>{status.model?.id ?? status.loading?.model ?? $i18n.t('No model loaded')}</p>
 			<OperationPlan operation={status.ux?.operation?.outcome === 'running' ? status.ux.operation : null}
 				problem={status.ux?.problem} admin={true} technical={[status.loading?.detail, status.loading?.log_tail, status.warning].filter(Boolean).join('\n')} />
@@ -523,7 +523,7 @@
 			{:else if status.phase === 'idle'}
 				<p>{$i18n.t('No model is ready yet. Send a message or choose Prepare now below. Large models can take several minutes.')}</p>
 			{:else if status.phase === 'error'}
-				<button type="button" class="rounded-lg border border-gray-200/70 px-2.5 py-1 text-xs text-gray-700 transition hover:bg-gray-100 disabled:opacity-50 dark:border-white/[0.08] dark:text-gray-300 dark:hover:bg-white/[0.05]" disabled={busy || !!unreachable} on:click={dismissError}>{$i18n.t('Dismiss error')}</button>
+				<button type="button" class="rounded-lg border border-base-200/70 px-2.5 py-1 text-xs text-base-700 transition hover:bg-base-100 disabled:opacity-50 dark:border-white/[0.08] dark:text-base-300 dark:hover:bg-base-0/[0.05]" disabled={busy || !!unreachable} on:click={dismissError}>{$i18n.t('Dismiss error')}</button>
 			{/if}
 			{#if status.ux?.operation?.outcome === 'running'}<p>{status.ux.waiting_action}</p>{/if}
 			</div>
@@ -532,10 +532,10 @@
 					{$i18n.t('Keep this model ready (Pin)')}
 					<Switch state={status.pinned} disabled={busy || !!unreachable || !status.ux?.actions?.can_pin} on:change={(e) => setPin(e.detail)} />
 				</label>
-				<button type="button" class="rounded-lg border border-gray-200/70 px-2.5 py-1 text-xs text-gray-700 transition hover:bg-gray-100 disabled:opacity-50 dark:border-white/[0.08] dark:text-gray-300 dark:hover:bg-white/[0.05]"
+				<button type="button" class="rounded-lg border border-base-200/70 px-2.5 py-1 text-xs text-base-700 transition hover:bg-base-100 disabled:opacity-50 dark:border-white/[0.08] dark:text-base-300 dark:hover:bg-base-0/[0.05]"
 					disabled={busy || !!unreachable || !status.ux?.actions?.can_cancel} on:click={cancelLoad}>{$i18n.t('Cancel loading for everyone')}</button>
 				<!-- fork 0.3.4: unload without scrolling to the loaded model's card -->
-				<button type="button" class="rounded-lg border border-gray-200/70 px-2.5 py-1 text-xs text-gray-700 transition hover:bg-gray-100 disabled:opacity-50 dark:border-white/[0.08] dark:text-gray-300 dark:hover:bg-white/[0.05]"
+				<button type="button" class="rounded-lg border border-base-200/70 px-2.5 py-1 text-xs text-base-700 transition hover:bg-base-100 disabled:opacity-50 dark:border-white/[0.08] dark:text-base-300 dark:hover:bg-base-0/[0.05]"
 					disabled={busy || !!unreachable || !status.ux?.actions?.can_unload} on:click={unload}>{$i18n.t('Unload current model')}</button>
 			</div>
 			<p class="text-xs">{$i18n.t('Pin never expires. It prevents automatic unloading and blocks other models until you unpin. Unload puts the model away; messages already answering can be interrupted only after confirmation. Cancel is available only during preparation and affects everyone waiting for that model.')}</p>
@@ -548,7 +548,7 @@
 			{#if status.toolbox_engine}
 				{@const tb = status.toolbox_engine}
 				<!-- modelmgr 0.12.0: the toolbox PC's own engine, a second slot beside this PC's GPU -->
-				<div class="space-y-2 rounded-lg border border-gray-200/70 p-2 dark:border-white/[0.08]" data-toolbox-engine>
+				<div class="space-y-2 rounded-lg border border-base-200/70 p-2 dark:border-white/[0.08]" data-toolbox-engine>
 					<h3 class="font-medium">{$i18n.t('Toolbox engine')}</h3>
 					<p class="text-xs">
 						{tb.phase === 'ready'
@@ -561,7 +561,7 @@
 					</p>
 					{#if tb.error}<p class="text-xs text-red-600 dark:text-red-400">{tb.error.message}</p>{/if}
 					{#if tb.warning}<p class="text-xs text-amber-600 dark:text-amber-400">{tb.warning}</p>{/if}
-					<button type="button" class="rounded-lg border border-gray-200/70 px-2.5 py-1 text-xs text-gray-700 transition hover:bg-gray-100 disabled:opacity-50 dark:border-white/[0.08] dark:text-gray-300 dark:hover:bg-white/[0.05]"
+					<button type="button" class="rounded-lg border border-base-200/70 px-2.5 py-1 text-xs text-base-700 transition hover:bg-base-100 disabled:opacity-50 dark:border-white/[0.08] dark:text-base-300 dark:hover:bg-base-0/[0.05]"
 						disabled={busy || !!unreachable || tb.phase !== 'ready'} on:click={unloadToolbox}>{$i18n.t('Unload toolbox model')}</button>
 					<form class="space-y-2" on:submit|preventDefault={saveTbIdle}>
 						<label for="mm-tb-idle">{$i18n.t('Put the toolbox model away after this many quiet minutes')}</label>
@@ -582,15 +582,15 @@
 				{@const canPrepare = !!view?.can_load || (view?.can_replace_pin ?? (!!view?.blocked && status.phase === 'ready'))}
 				{@const versions = versionsOf(model, $owuiModels ?? [])}
 				{@const shown = versions.filter((v) => !v.hidden).length}
-				<div class="space-y-1 rounded-xl border border-gray-100/70 bg-gray-50/50 px-3 py-2.5 dark:border-white/[0.05] dark:bg-white/[0.02]">
+				<div class="space-y-1 rounded-xl border border-base-100/70 bg-base-50/50 px-3 py-2.5 dark:border-white/[0.05] dark:bg-base-0/[0.02]">
 					<p class="font-medium break-all">{model.id}</p>
 					<p>{view?.primary}</p>
 					{#if !sharedWhy && whyOf(model)}<p class="text-xs">{whyOf(model)}</p>{/if}
 					<div class="flex flex-wrap items-center gap-3">
-						<button type="button" class="rounded-lg border border-gray-200/70 px-2.5 py-1 text-xs text-gray-700 transition hover:bg-gray-100 disabled:opacity-50 dark:border-white/[0.08] dark:text-gray-300 dark:hover:bg-white/[0.05]" disabled={busy || !!unreachable || !canPrepare} on:click={() => load(model)}>{$i18n.t('Prepare now')}</button>
-						<button type="button" class="rounded-lg border border-gray-200/70 px-2.5 py-1 text-xs text-gray-700 transition hover:bg-gray-100 disabled:opacity-50 dark:border-white/[0.08] dark:text-gray-300 dark:hover:bg-white/[0.05]" disabled={busy || !!unreachable || !canPrepare} on:click={() => load(model, true)}>{$i18n.t('Prepare and keep ready')}</button>
+						<button type="button" class="rounded-lg border border-base-200/70 px-2.5 py-1 text-xs text-base-700 transition hover:bg-base-100 disabled:opacity-50 dark:border-white/[0.08] dark:text-base-300 dark:hover:bg-base-0/[0.05]" disabled={busy || !!unreachable || !canPrepare} on:click={() => load(model)}>{$i18n.t('Prepare now')}</button>
+						<button type="button" class="rounded-lg border border-base-200/70 px-2.5 py-1 text-xs text-base-700 transition hover:bg-base-100 disabled:opacity-50 dark:border-white/[0.08] dark:text-base-300 dark:hover:bg-base-0/[0.05]" disabled={busy || !!unreachable || !canPrepare} on:click={() => load(model, true)}>{$i18n.t('Prepare and keep ready')}</button>
 						{#if status.model?.id === model.id}
-							<button type="button" class="rounded-lg border border-gray-200/70 px-2.5 py-1 text-xs text-gray-700 transition hover:bg-gray-100 disabled:opacity-50 dark:border-white/[0.08] dark:text-gray-300 dark:hover:bg-white/[0.05]" disabled={busy || !!unreachable || !status.ux?.actions?.can_unload} on:click={unload}>{$i18n.t('Put away (Unload)')}</button>
+							<button type="button" class="rounded-lg border border-base-200/70 px-2.5 py-1 text-xs text-base-700 transition hover:bg-base-100 disabled:opacity-50 dark:border-white/[0.08] dark:text-base-300 dark:hover:bg-base-0/[0.05]" disabled={busy || !!unreachable || !status.ux?.actions?.can_unload} on:click={unload}>{$i18n.t('Put away (Unload)')}</button>
 						{/if}
 					</div>
 					<!-- 0.3.2: the original and its workspace models, each with its own picker switch. -->
@@ -608,8 +608,8 @@
 										on:change={(e) => setPickerVisible(v, e.detail)}
 									/>
 									<span class="min-w-0 break-all">
-										{v.name}{#if v.original}<span class="text-gray-500">&nbsp;· {$i18n.t('original')}</span>{/if}
-										{#if v.name !== v.id}<span class="block text-[0.6875rem] text-gray-500">{v.id}</span>{/if}
+										{v.name}{#if v.original}<span class="text-base-500">&nbsp;· {$i18n.t('original')}</span>{/if}
+										{#if v.name !== v.id}<span class="block text-[0.6875rem] text-base-500">{v.id}</span>{/if}
 									</span>
 								</li>
 							{/each}
@@ -624,7 +624,7 @@
 			<ComfyLog />
 			{#if oldFilterInstalled}
 				<p>{$i18n.t('The old loading-status filter is installed. Remove it; replies now show preparation steps themselves.')}</p>
-				<button class="rounded-lg border border-gray-200/70 px-2.5 py-1 text-xs text-gray-700 transition hover:bg-gray-100 disabled:opacity-50 dark:border-white/[0.08] dark:text-gray-300 dark:hover:bg-white/[0.05]" disabled={filterBusy} type="button" on:click={removeFilter}>{$i18n.t('Remove old filter')}</button>
+				<button class="rounded-lg border border-base-200/70 px-2.5 py-1 text-xs text-base-700 transition hover:bg-base-100 disabled:opacity-50 dark:border-white/[0.08] dark:text-base-300 dark:hover:bg-base-0/[0.05]" disabled={filterBusy} type="button" on:click={removeFilter}>{$i18n.t('Remove old filter')}</button>
 			{/if}
 			<details>
 				<summary>{$i18n.t('Technical details and recent activity')}</summary>

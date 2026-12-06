@@ -49,7 +49,7 @@
 
 <Modal size="lg" bind:show>
 	<div class="flex max-h-[85vh] flex-col">
-		<div class="flex items-start justify-between gap-3 px-4 pt-3 pb-2 dark:text-gray-300">
+		<div class="flex items-start justify-between gap-3 px-4 pt-3 pb-2 dark:text-base-300">
 			<div class="flex flex-col gap-0.5">
 				<div class="text-sm font-medium">
 					{kind === 'cut'
@@ -58,7 +58,7 @@
 							? $i18n.t('Compaction #{{n}}: summary of the removed steps only', { n })
 							: $i18n.t('Compaction #{{n}}', { n })}
 				</div>
-				<div class="text-xs text-gray-500 dark:text-gray-400">
+				<div class="text-xs text-base-500 dark:text-base-400">
 					{$i18n.t(
 						'Exactly what the model received in place of the earlier steps. Later compactions replace it.'
 					)}
@@ -68,14 +68,14 @@
 				{#if note !== null}
 					<button
 						type="button"
-						class="rounded-lg px-2 py-1 text-xs text-gray-600 transition hover:bg-gray-50 dark:text-gray-300 dark:hover:bg-gray-800"
+						class="rounded-lg px-2 py-1 text-xs text-base-600 transition hover:bg-base-50 dark:text-base-300 dark:hover:bg-base-800"
 						on:click={copy}>{$i18n.t('Copy')}</button
 					>
 				{/if}
 				<button
 					type="button"
 					aria-label={$i18n.t('Close')}
-					class="rounded-lg p-1 text-gray-500 transition hover:bg-gray-50 hover:text-gray-700 dark:text-gray-400 dark:hover:bg-gray-800 dark:hover:text-gray-200"
+					class="rounded-lg p-1 text-base-500 transition hover:bg-base-50 hover:text-base-700 dark:text-base-400 dark:hover:bg-base-800 dark:hover:text-base-200"
 					on:click={() => (show = false)}
 				>
 					<XMark className="size-4" />
@@ -86,16 +86,16 @@
 		<div class="min-h-0 flex-1 overflow-y-auto px-4 pb-4">
 			{#if note !== null}
 				<pre
-					class="whitespace-pre-wrap break-words rounded-xl bg-gray-50 p-3 font-mono text-xs leading-relaxed text-gray-800 dark:bg-gray-850 dark:text-gray-200">{note}</pre>
-				<div class="mt-1.5 text-right text-xs text-gray-400 dark:text-gray-500">
+					class="whitespace-pre-wrap break-words rounded-xl bg-base-50 p-3 font-mono text-xs leading-relaxed text-base-800 dark:bg-base-850 dark:text-base-200">{note}</pre>
+				<div class="mt-1.5 text-right text-xs text-base-400 dark:text-base-500">
 					{$i18n.t('{{COUNT}} characters', { COUNT: note.length.toLocaleString() })}
 				</div>
 			{:else if error}
-				<div class="rounded-xl bg-gray-50 p-3 text-sm text-gray-700 dark:bg-gray-850 dark:text-gray-300">
+				<div class="rounded-xl bg-base-50 p-3 text-sm text-base-700 dark:bg-base-850 dark:text-base-300">
 					{error}
 				</div>
 			{:else}
-				<div class="flex items-center gap-2 py-6 text-sm text-gray-500">
+				<div class="flex items-center gap-2 py-6 text-sm text-base-500">
 					<Spinner className="size-4" />
 					{$i18n.t('Loading…')}
 				</div>

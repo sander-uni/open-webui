@@ -83,9 +83,9 @@
 			<button
 				type="button"
 				aria-label={`${$i18n.t('Reasoning effort')}: ${levelLabel(shown)}`}
-				class="flex items-center gap-1 rounded-lg px-1.5 py-1 text-[0.75rem] leading-none whitespace-nowrap transition-colors duration-100 hover:bg-gray-50/40 dark:hover:bg-gray-800/40 {picked
-					? 'text-gray-700 dark:text-gray-200'
-					: 'text-gray-500 dark:text-gray-400'}"
+				class="flex items-center gap-1 rounded-lg px-1.5 py-1 text-[0.75rem] leading-none whitespace-nowrap transition-colors duration-100 hover:bg-base-50/40 dark:hover:bg-base-800/40 {picked
+					? 'text-base-700 dark:text-base-200'
+					: 'text-base-500 dark:text-base-400'}"
 			>
 				<span>{levelLabel(shown)}</span>
 				<svg class="size-3 opacity-60" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"
@@ -95,7 +95,7 @@
 		</Tooltip>
 		<div slot="content">
 			<DropdownMenu className="min-w-44 max-w-64">
-				<div class="px-2 pt-1 pb-0.5 text-[0.6875rem] text-gray-500">{$i18n.t('Reasoning effort')}</div>
+				<div class="px-2 pt-1 pb-0.5 text-[0.6875rem] text-base-500">{$i18n.t('Reasoning effort')}</div>
 				{#each meta.efforts as level (level)}
 					<button
 						type="button"
@@ -106,15 +106,15 @@
 						<span class="w-3 shrink-0 text-center">{shown === level ? '✓' : ''}</span>
 						<span class="min-w-0 flex-1 truncate">{levelLabel(level)}</span>
 						{#if budgets[level] !== undefined}
-							<span class="text-[0.6875rem] text-gray-500 tabular-nums"
+							<span class="text-[0.6875rem] text-base-500 tabular-nums"
 								>{budgets[level] ? `${Math.round((budgets[level] ?? 0) / 1024)}K` : '∞'}</span
 							>
 						{/if}
 					</button>
 				{/each}
 				{#if picked}
-					<hr class="border-gray-100/70 dark:border-gray-800/60" />
-					<button type="button" class="text-left text-gray-500" on:click={() => choose(null)}>
+					<hr class="border-base-100/70 dark:border-base-800/60" />
+					<button type="button" class="text-left text-base-500" on:click={() => choose(null)}>
 						<span class="w-3 shrink-0"></span>
 						<span class="min-w-0 flex-1 truncate"
 							>{$i18n.t('Use the default')}{start ? ` (${start})` : ''}</span

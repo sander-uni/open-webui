@@ -36,9 +36,9 @@
 	const i18n: any = getContext('i18n');
 
 	const inputClass =
-		'h-7 rounded-lg border border-gray-100/50 bg-gray-50/40 px-2 text-xs text-gray-700 outline-hidden transition-colors placeholder:text-gray-300 focus:border-blue-400 dark:border-white/[0.04] dark:bg-white/[0.03] dark:text-gray-300 dark:placeholder:text-gray-700 dark:focus:border-blue-500';
+		'h-7 rounded-lg border border-base-100/50 bg-base-50/40 px-2 text-xs text-base-700 outline-hidden transition-colors placeholder:text-base-300 focus:border-blue-400 dark:border-white/[0.04] dark:bg-base-0/[0.03] dark:text-base-300 dark:placeholder:text-base-700 dark:focus:border-blue-500';
 	const textareaClass =
-		'w-full rounded-lg border border-gray-100/50 bg-gray-50/40 px-2 py-1.5 text-xs text-gray-700 outline-hidden transition-colors focus:border-blue-400 dark:border-white/[0.04] dark:bg-white/[0.03] dark:text-gray-300 dark:focus:border-blue-500';
+		'w-full rounded-lg border border-base-100/50 bg-base-50/40 px-2 py-1.5 text-xs text-base-700 outline-hidden transition-colors focus:border-blue-400 dark:border-white/[0.04] dark:bg-base-0/[0.03] dark:text-base-300 dark:focus:border-blue-500';
 	const badgeClass = 'shrink-0 rounded px-1 py-px text-[0.625rem] leading-tight';
 
 	let data: StackSettingsData | null = null;
@@ -174,9 +174,9 @@
 
 <div class="flex h-full flex-col text-sm">
 	<div class="mb-3 flex flex-wrap items-baseline justify-between gap-2">
-		<h2 class="text-sm font-medium text-gray-900 dark:text-white">{$i18n.t(title)}</h2>
+		<h2 class="text-sm font-medium text-base-900 dark:text-white">{$i18n.t(title)}</h2>
 		{#if data}
-			<span class="text-[0.6875rem] text-gray-400 dark:text-gray-600">
+			<span class="text-[0.6875rem] text-base-400 dark:text-base-600">
 				{#if data.running}
 					{$i18n.t('Running')}{data.version ? ` · ${service} ${data.version}` : ''} · {$i18n.t(
 						'changes apply from the next request'
@@ -193,7 +193,7 @@
 			{$i18n.t('Could not load the settings')}: {loadError}
 		</div>
 	{:else if !data}
-		<div class="text-xs text-gray-400">{$i18n.t('Loading…')}</div>
+		<div class="text-xs text-base-400">{$i18n.t('Loading…')}</div>
 	{:else}
 		<div class="mb-3 flex flex-col gap-2">
 			{#if !data.running}
@@ -237,7 +237,7 @@
 			{/if}
 			<div class="flex items-center gap-2">
 				<div class="relative flex-1">
-					<div class="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2 text-gray-400">
+					<div class="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2 text-base-400">
 						<Search className="size-3" />
 					</div>
 					<input
@@ -250,7 +250,7 @@
 				</div>
 			</div>
 			{#if data.file}
-				<div class="text-[0.6875rem] text-gray-400 dark:text-gray-600">
+				<div class="text-[0.6875rem] text-base-400 dark:text-base-600">
 					{$i18n.t('Saved in')} <span class="font-mono break-all">{data.file}</span>.
 					{$i18n.t('Hover a setting for what it does.')}
 				</div>
@@ -264,19 +264,19 @@
 		>
 		<div class="flex-1 min-h-0 overflow-y-auto scrollbar-hover pr-1.5 pb-2">
 			{#if groups.length === 0}
-				<div class="py-6 text-center text-xs text-gray-400">{$i18n.t('No setting matches')}</div>
+				<div class="py-6 text-center text-xs text-base-400">{$i18n.t('No setting matches')}</div>
 			{/if}
 			{#each groups as g (g.id)}
 				{@const expanded = open[g.id] || query.trim() !== ''}
-				<section class="border-b border-gray-100/60 py-1 dark:border-white/[0.04]">
+				<section class="border-b border-base-100/60 py-1 dark:border-white/[0.04]">
 					<button
 						type="button"
 						class="flex w-full items-center justify-between gap-2 py-1.5 text-left"
 						aria-expanded={expanded}
 						on:click={() => (open = { ...open, [g.id]: !open[g.id] })}
 					>
-						<span class="text-xs font-medium text-gray-700 dark:text-gray-300">{$i18n.t(g.title)}</span>
-						<span class="flex items-center gap-2 text-[0.6875rem] text-gray-400 dark:text-gray-600">
+						<span class="text-xs font-medium text-base-700 dark:text-base-300">{$i18n.t(g.title)}</span>
+						<span class="flex items-center gap-2 text-[0.6875rem] text-base-400 dark:text-base-600">
 							{#if g.items.some((x) => x.key in changes)}
 								<span class="text-blue-500">{$i18n.t('unsaved')}</span>
 							{/if}
@@ -290,16 +290,16 @@
 						</span>
 					</button>
 					{#if expanded}
-						<p class="mb-2 text-[0.6875rem] text-gray-400 dark:text-gray-600">{$i18n.t(g.help)}</p>
+						<p class="mb-2 text-[0.6875rem] text-base-400 dark:text-base-600">{$i18n.t(g.help)}</p>
 						<div class="mb-2 flex flex-col gap-2.5">
 							{#each g.items as s (s.key)}
 								{@const value = shownValue(s, draft)}
 								<div data-setting={s.key}>
 									{#if s.kind === 'longtext'}
 										<div class="flex flex-col gap-1">
-											<div class="flex items-center gap-1.5 text-xs text-gray-600 dark:text-gray-400">
+											<div class="flex items-center gap-1.5 text-xs text-base-600 dark:text-base-400">
 												<Tooltip content={tip(s)} placement="top-start" className="cursor-help">
-													<span class="underline decoration-dotted decoration-gray-300 underline-offset-2 dark:decoration-gray-600"
+													<span class="underline decoration-dotted decoration-base-300 underline-offset-2 dark:decoration-base-600"
 														>{$i18n.t(s.label)}</span
 													>
 												</Tooltip>
@@ -307,7 +307,7 @@
 												{#if differsFromDefault(s) && draft[s.key] !== null}
 													<button
 														type="button"
-														class="text-[0.6875rem] text-gray-400 hover:text-gray-700 dark:hover:text-gray-200"
+														class="text-[0.6875rem] text-base-400 hover:text-base-700 dark:hover:text-base-200"
 														on:click={() => set(s, null)}>{$i18n.t('Reset')}</button
 													>
 												{/if}
@@ -323,7 +323,7 @@
 										<AdminSettingRow let:labelId>
 											<div slot="label" class="flex min-w-0 flex-wrap items-center gap-1.5">
 												<Tooltip content={tip(s)} placement="top-start" className="min-w-0 cursor-help">
-													<span class="underline decoration-dotted decoration-gray-300 underline-offset-2 dark:decoration-gray-600"
+													<span class="underline decoration-dotted decoration-base-300 underline-offset-2 dark:decoration-base-600"
 														>{$i18n.t(s.label)}</span
 													>
 												</Tooltip>
@@ -331,15 +331,15 @@
 													<span
 														class="{badgeClass} {s.pending
 															? 'bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-200'
-															: 'bg-gray-100 text-gray-500 dark:bg-white/[0.06] dark:text-gray-400'}"
+															: 'bg-base-100 text-base-500 dark:bg-base-0/[0.06] dark:text-base-400'}"
 														>{s.pending ? $i18n.t('restart to apply') : $i18n.t('next start')}</span
 													>
 												{:else if s.apply === 'launcher'}
-													<span class="{badgeClass} bg-gray-100 text-gray-500 dark:bg-white/[0.06] dark:text-gray-400"
+													<span class="{badgeClass} bg-base-100 text-base-500 dark:bg-base-0/[0.06] dark:text-base-400"
 														>{$i18n.t('set by launcher')}</span
 													>
 												{:else if s.apply === 'follows'}
-													<span class="{badgeClass} bg-gray-100 text-gray-500 dark:bg-white/[0.06] dark:text-gray-400"
+													<span class="{badgeClass} bg-base-100 text-base-500 dark:bg-base-0/[0.06] dark:text-base-400"
 														>{$i18n.t('follows Context Proxy')}</span
 													>
 												{/if}
@@ -347,7 +347,7 @@
 												{#if isEditable(s) && differsFromDefault(s) && draft[s.key] !== null}
 													<button
 														type="button"
-														class="text-[0.6875rem] text-gray-400 hover:text-gray-700 dark:hover:text-gray-200"
+														class="text-[0.6875rem] text-base-400 hover:text-base-700 dark:hover:text-base-200"
 														title={s.kind === 'secret' ? $i18n.t('Clear') : `${$i18n.t('Back to the default')}: ${s.default}`}
 														on:click={() => set(s, null)}
 														>{s.kind === 'secret' ? $i18n.t('Clear') : $i18n.t('Reset')}</button
@@ -357,7 +357,7 @@
 
 											{#if !isEditable(s)}
 												<span
-													class="block max-w-[11rem] truncate font-mono text-[0.6875rem] text-gray-500 sm:max-w-[18rem]"
+													class="block max-w-[11rem] truncate font-mono text-[0.6875rem] text-base-500 sm:max-w-[18rem]"
 													title={s.resolved ?? s.value}>{s.resolved ?? s.value}</span
 												>
 											{:else if s.kind === 'bool'}
@@ -368,7 +368,7 @@
 												/>
 											{:else if s.kind === 'choice'}
 												<select
-													class="h-7 rounded-lg border border-gray-100 bg-transparent px-2 text-xs outline-hidden dark:border-gray-800"
+													class="h-7 rounded-lg border border-base-100 bg-transparent px-2 text-xs outline-hidden dark:border-base-800"
 													aria-labelledby={labelId}
 													value={value.toLowerCase()}
 													on:change={(e) => set(s, e.currentTarget.value)}
@@ -401,7 +401,7 @@
 														value={value}
 														on:input={(e) => set(s, e.currentTarget.value)}
 													/>
-													{#if s.unit}<span class="w-14 whitespace-nowrap text-[0.6875rem] text-gray-400">{s.unit}</span>{/if}
+													{#if s.unit}<span class="w-14 whitespace-nowrap text-[0.6875rem] text-base-400">{s.unit}</span>{/if}
 												</div>
 											{:else}
 												<input
@@ -430,15 +430,15 @@
 
 			{#if data.ignored.length > 0 && query.trim() === ''}
 				<section class="py-2">
-					<h3 class="mb-1 text-xs font-medium text-gray-700 dark:text-gray-300">
+					<h3 class="mb-1 text-xs font-medium text-base-700 dark:text-base-300">
 						{$i18n.t('Lines in')} <span class="font-mono">{fileName}</span> {$i18n.t('that have no effect')}
 					</h3>
-					<p class="mb-2 text-[0.6875rem] text-gray-400 dark:text-gray-600">
+					<p class="mb-2 text-[0.6875rem] text-base-400 dark:text-base-600">
 						{$i18n.t('The service ignores these lines. Removing them changes nothing, it only tidies the file.')}
 						{#if data.ignored.length > 1}
 							<button
 								type="button"
-								class="ml-1 text-gray-500 underline hover:text-gray-800 dark:hover:text-gray-200"
+								class="ml-1 text-base-500 underline hover:text-base-800 dark:hover:text-base-200"
 								on:click={() =>
 									(removeLines =
 										removeLines.length === data?.ignored.length ? [] : (data?.ignored ?? []).map((l) => l.key))}
@@ -454,11 +454,11 @@
 									<span class="font-mono {marked ? 'line-through opacity-50' : ''} break-all"
 										>{line.key}={line.value}</span
 									>
-									<span class="block text-[0.6875rem] text-gray-400 dark:text-gray-600">{line.reason}</span>
+									<span class="block text-[0.6875rem] text-base-400 dark:text-base-600">{line.reason}</span>
 								</div>
 								<button
 									type="button"
-									class="shrink-0 text-[0.6875rem] text-gray-500 hover:text-gray-800 dark:hover:text-gray-200"
+									class="shrink-0 text-[0.6875rem] text-base-500 hover:text-base-800 dark:hover:text-base-200"
 									on:click={() =>
 										(removeLines = marked
 											? removeLines.filter((k) => k !== line.key)
@@ -473,9 +473,9 @@
 		</fieldset>
 
 		<div
-			class="flex items-center justify-between gap-2 border-t border-gray-100/60 pt-3 text-xs dark:border-white/[0.04]"
+			class="flex items-center justify-between gap-2 border-t border-base-100/60 pt-3 text-xs dark:border-white/[0.04]"
 		>
-			<span class="text-gray-500 dark:text-gray-400">
+			<span class="text-base-500 dark:text-base-400">
 				{#if changeCount > 0}
 					{changeCount}
 					{changeCount === 1 ? $i18n.t('unsaved change') : $i18n.t('unsaved changes')}
@@ -485,14 +485,14 @@
 				{#if changeCount > 0}
 					<button
 						type="button"
-						class="h-7 rounded-lg px-2.5 text-xs text-gray-600 hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-white/[0.06]"
+						class="h-7 rounded-lg px-2.5 text-xs text-base-600 hover:bg-base-100 dark:text-base-300 dark:hover:bg-base-0/[0.06]"
 						disabled={saving}
 						on:click={discard}>{$i18n.t('Discard')}</button
 					>
 				{/if}
 				<button
 					type="button"
-					class="flex h-7 shrink-0 items-center justify-center gap-1.5 rounded-lg bg-gray-900 px-2.5 text-xs font-normal text-white transition hover:bg-black disabled:opacity-60 dark:bg-gray-100 dark:text-gray-900 dark:hover:bg-white"
+					class="flex h-7 shrink-0 items-center justify-center gap-1.5 rounded-lg bg-base-900 px-2.5 text-xs font-normal text-white transition hover:bg-black disabled:opacity-60 dark:bg-base-100 dark:text-base-900 dark:hover:bg-base-0"
 					disabled={saving || changeCount === 0}
 					on:click={save}>{saving ? $i18n.t('Saving…') : $i18n.t('Save')}</button
 				>

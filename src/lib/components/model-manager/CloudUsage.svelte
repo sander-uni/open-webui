@@ -90,7 +90,7 @@
 		<div
 			class="flex items-center gap-1.5 whitespace-nowrap text-[0.75rem] leading-none tabular-nums {full
 				? 'text-red-600 dark:text-red-400'
-				: 'text-gray-500 dark:text-gray-400'}"
+				: 'text-base-500 dark:text-base-400'}"
 			aria-label={help.replaceAll('<br>', ' ')}
 		>
 			{#if usage.error}

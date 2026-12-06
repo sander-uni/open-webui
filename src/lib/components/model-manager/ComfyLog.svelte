@@ -57,7 +57,7 @@
 	$: pr = job?.progress ?? null;
 </script>
 
-<details class="rounded-xl border border-gray-100/70 bg-gray-50/50 px-3 py-2.5 dark:border-white/[0.05] dark:bg-white/[0.02]" on:toggle={toggled}>
+<details class="rounded-xl border border-base-100/70 bg-base-50/50 px-3 py-2.5 dark:border-white/[0.05] dark:bg-base-0/[0.02]" on:toggle={toggled}>
 	<summary class="cursor-pointer select-none font-medium">{$i18n.t('ComfyUI: running job and log')}</summary>
 	<div class="mt-2 space-y-2">
 		{#if error}<p class="text-red-600">{error}</p>{/if}
@@ -65,7 +65,7 @@
 			<div class="space-y-1">
 				<p>{job.tool} · {job.status} · {clock(job.running_s)}{job.detail ? ` · ${job.detail}` : ''}</p>
 				{#if pr}
-					<div class="h-2 w-full overflow-hidden rounded bg-gray-200 dark:bg-gray-700" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow={Math.round(pr.fraction * 100)}>
+					<div class="h-2 w-full overflow-hidden rounded bg-base-200 dark:bg-base-700" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow={Math.round(pr.fraction * 100)}>
 						<div class="h-full bg-blue-500 transition-all" style="width: {Math.round(pr.fraction * 100)}%"></div>
 					</div>
 					<p class="text-xs">
@@ -91,9 +91,9 @@
 				</select>
 			</label>
 			<label class="flex items-center gap-1"><input type="checkbox" bind:checked={follow} />{$i18n.t('Follow the end')}</label>
-			<button type="button" class="rounded-lg border border-gray-200/70 px-2.5 py-1 text-gray-700 transition hover:bg-gray-100 dark:border-white/[0.08] dark:text-gray-300 dark:hover:bg-white/[0.05]" on:click={read}>{$i18n.t('Refresh')}</button>
-			{#if view}<span class="text-gray-500 break-all">{view.path}</span>{/if}
+			<button type="button" class="rounded-lg border border-base-200/70 px-2.5 py-1 text-base-700 transition hover:bg-base-100 dark:border-white/[0.08] dark:text-base-300 dark:hover:bg-base-0/[0.05]" on:click={read}>{$i18n.t('Refresh')}</button>
+			{#if view}<span class="text-base-500 break-all">{view.path}</span>{/if}
 		</div>
-		<pre bind:this={pre} class="max-h-96 overflow-auto whitespace-pre-wrap break-all rounded bg-gray-900 p-2 font-mono text-[0.6875rem] leading-snug text-gray-100">{(view?.lines ?? []).join('\n')}</pre>
+		<pre bind:this={pre} class="max-h-96 overflow-auto whitespace-pre-wrap break-all rounded bg-base-900 p-2 font-mono text-[0.6875rem] leading-snug text-base-100">{(view?.lines ?? []).join('\n')}</pre>
 	</div>
 </details>

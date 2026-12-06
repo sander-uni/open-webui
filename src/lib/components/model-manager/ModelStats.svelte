@@ -110,7 +110,7 @@
 {#if visible}
 	<Tooltip content={help} placement="top" className="flex shrink-0 self-center">
 		<div
-			class="flex items-center gap-2 whitespace-nowrap text-[0.75rem] leading-none tabular-nums text-gray-500 dark:text-gray-400"
+			class="flex items-center gap-2 whitespace-nowrap text-[0.75rem] leading-none tabular-nums text-base-500 dark:text-base-400"
 			aria-label={help.replaceAll('<br>', ' ')}
 		>
 			<span class="min-w-[18ch] text-right">{speed}</span>

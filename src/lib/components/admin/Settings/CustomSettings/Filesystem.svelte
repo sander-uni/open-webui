@@ -19,13 +19,13 @@
 	<select
 		id="filesystem-sort-default"
 		bind:value
-		class="w-full rounded-lg border border-gray-200 bg-transparent px-2 py-2 dark:border-gray-700"
+		class="w-full rounded-lg border border-base-200 bg-transparent px-2 py-2 dark:border-base-700"
 	>
 		{#each FILESYSTEM_SORT_OPTIONS as option}
 			<option value={option.value}>{$i18n.t(option.label)}</option>
 		{/each}
 	</select>
-	<p class="text-xs text-gray-500">
+	<p class="text-xs text-base-500">
 		{$i18n.t(
 			'Choose the initial sorting for the terminal filesystem. Folders stay before files. The filesystem Sort menu can still change the order temporarily.'
 		)}

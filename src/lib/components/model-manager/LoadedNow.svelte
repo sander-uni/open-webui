@@ -139,16 +139,16 @@
 
 {#if pinAway}
 	<div
-		class="mb-1 flex shrink-0 items-center gap-2 rounded-xl bg-gray-50/70 px-2 py-1 text-[0.75rem] text-gray-700 dark:bg-gray-800/50 dark:text-gray-200"
+		class="mb-1 flex shrink-0 items-center gap-2 rounded-xl bg-base-50/70 px-2 py-1 text-[0.75rem] text-base-700 dark:bg-base-800/50 dark:text-base-200"
 		data-pin-away
 	>
 		<div class="min-w-0 flex-1 truncate" title={pinAwayName}>
 			<span>{pinAwayName}</span>
-			<span class="text-gray-500 dark:text-gray-400"> · {$i18n.t('pinned, back on its next message')}</span>
+			<span class="text-base-500 dark:text-base-400"> · {$i18n.t('pinned, back on its next message')}</span>
 		</div>
 		<button
 			type="button"
-			class="focus-ring shrink-0 rounded-lg border border-gray-200/70 px-2 py-0.5 text-[0.75rem] transition hover:bg-gray-100 disabled:opacity-50 dark:border-white/[0.08] dark:hover:bg-white/[0.05] pointer-coarse:px-3 pointer-coarse:py-1.5"
+			class="focus-ring shrink-0 rounded-lg border border-base-200/70 px-2 py-0.5 text-[0.75rem] transition hover:bg-base-100 disabled:opacity-50 dark:border-white/[0.08] dark:hover:bg-base-0/[0.05] pointer-coarse:px-3 pointer-coarse:py-1.5"
 			disabled={busy}
 			on:click|stopPropagation={unpin}
 		>
@@ -159,7 +159,7 @@
 
 {#if visible}
 	<div
-		class="flex shrink-0 items-center gap-2 rounded-xl bg-gray-50/70 px-2 py-1 text-[0.75rem] text-gray-700 dark:bg-gray-800/50 dark:text-gray-200"
+		class="flex shrink-0 items-center gap-2 rounded-xl bg-base-50/70 px-2 py-1 text-[0.75rem] text-base-700 dark:bg-base-800/50 dark:text-base-200"
 		data-loaded-now
 	>
 		<span class="relative flex size-1.5 shrink-0" aria-hidden="true">
@@ -171,12 +171,12 @@
 		</span>
 		<div class="min-w-0 flex-1 truncate" title="{name} · {status}">
 			<span>{name}</span>
-			<span class="text-gray-500 dark:text-gray-400"> · {status}</span>
+			<span class="text-base-500 dark:text-base-400"> · {status}</span>
 		</div>
 		{#if phase === 'ready'}
 			<button
 				type="button"
-				class="focus-ring shrink-0 rounded-lg border border-gray-200/70 px-2 py-0.5 text-[0.75rem] transition hover:bg-gray-100 disabled:opacity-50 dark:border-white/[0.08] dark:hover:bg-white/[0.05] pointer-coarse:px-3 pointer-coarse:py-1.5"
+				class="focus-ring shrink-0 rounded-lg border border-base-200/70 px-2 py-0.5 text-[0.75rem] transition hover:bg-base-100 disabled:opacity-50 dark:border-white/[0.08] dark:hover:bg-base-0/[0.05] pointer-coarse:px-3 pointer-coarse:py-1.5"
 				disabled={!canUnload}
 				on:click|stopPropagation={() => onUnload()}
 			>
@@ -188,7 +188,7 @@
 
 {#if tbVisible}
 	<div
-		class="mt-1 flex shrink-0 items-center gap-2 rounded-xl bg-gray-50/70 px-2 py-1 text-[0.75rem] text-gray-700 dark:bg-gray-800/50 dark:text-gray-200"
+		class="mt-1 flex shrink-0 items-center gap-2 rounded-xl bg-base-50/70 px-2 py-1 text-[0.75rem] text-base-700 dark:bg-base-800/50 dark:text-base-200"
 		data-loaded-now-toolbox
 	>
 		<span class="relative flex size-1.5 shrink-0" aria-hidden="true">
@@ -200,12 +200,12 @@
 		</span>
 		<div class="min-w-0 flex-1 truncate" title="{tbName} · {tbStatus}">
 			<span>{tbName}</span>
-			<span class="text-gray-500 dark:text-gray-400"> · {tbStatus}</span>
+			<span class="text-base-500 dark:text-base-400"> · {tbStatus}</span>
 		</div>
 		{#if tbPhase === 'ready'}
 			<button
 				type="button"
-				class="focus-ring shrink-0 rounded-lg border border-gray-200/70 px-2 py-0.5 text-[0.75rem] transition hover:bg-gray-100 disabled:opacity-50 dark:border-white/[0.08] dark:hover:bg-white/[0.05] pointer-coarse:px-3 pointer-coarse:py-1.5"
+				class="focus-ring shrink-0 rounded-lg border border-base-200/70 px-2 py-0.5 text-[0.75rem] transition hover:bg-base-100 disabled:opacity-50 dark:border-white/[0.08] dark:hover:bg-base-0/[0.05] pointer-coarse:px-3 pointer-coarse:py-1.5"
 				disabled={busy}
 				on:click|stopPropagation={() => onUnload(tbId, tbName, tb?.inflight ?? 0)}
 			>

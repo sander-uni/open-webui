@@ -53,21 +53,21 @@
 
 {#if pending.length}
 	<div
-		class="mb-1 mx-2 rounded-2xl border border-gray-100 bg-white px-3 py-1.5 text-xs dark:border-gray-800/50 dark:bg-gray-900/60"
+		class="mb-1 mx-2 rounded-2xl border border-base-100 bg-base-0 px-3 py-1.5 text-xs dark:border-base-800/50 dark:bg-base-900/60"
 		role="status"
 		aria-live="polite"
 	>
-		<p class="mb-0.5 text-gray-500 dark:text-gray-400">Reaches the model at its next step:</p>
+		<p class="mb-0.5 text-base-500 dark:text-base-400">Reaches the model at its next step:</p>
 		{#each pending as item (item.id)}
 			<div class="flex items-start gap-2 py-0.5">
-				<span class="min-w-0 flex-1 whitespace-pre-wrap break-words text-gray-700 dark:text-gray-200"
-					>{label(item)}{#if item.text.trim() && item.files.length}<span class="text-gray-500">
+				<span class="min-w-0 flex-1 whitespace-pre-wrap break-words text-base-700 dark:text-base-200"
+					>{label(item)}{#if item.text.trim() && item.files.length}<span class="text-base-500">
 							· {item.files.length} attachment{item.files.length === 1 ? '' : 's'}</span
 						>{/if}</span
 				>
 				<button
 					type="button"
-					class="shrink-0 rounded-lg px-1.5 py-0.5 text-gray-500 hover:bg-gray-100 hover:text-gray-800 disabled:opacity-50 dark:hover:bg-gray-800 dark:hover:text-gray-200"
+					class="shrink-0 rounded-lg px-1.5 py-0.5 text-base-500 hover:bg-base-100 hover:text-base-800 disabled:opacity-50 dark:hover:bg-base-800 dark:hover:text-base-200"
 					disabled={busy.has(item.id)}
 					aria-label="Take back this message"
 					on:click={() => withdraw(item)}>Take back</button

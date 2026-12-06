@@ -60,7 +60,7 @@
 	};
 	// min-h-8: a usable touch target on iOS.
 	const btn =
-		'min-h-8 rounded-lg border border-gray-200/70 px-2.5 py-1 text-xs disabled:opacity-50 dark:border-white/[0.08]';
+		'min-h-8 rounded-lg border border-base-200/70 px-2.5 py-1 text-xs disabled:opacity-50 dark:border-white/[0.08]';
 	// Fork: the log is a debugging aid. Off (default): it only appears after a failure,
 	// behind a closed toggle; Settings > Interface > "Show model loading details" opens it again.
 	$: showDetails = $settings?.showModelLoadDetails ?? false;
@@ -74,7 +74,7 @@
 {#if inline}
 	<div
 		class={visible
-			? 'my-2 min-w-0 max-w-full break-words rounded-xl border border-gray-200 p-3 text-xs text-gray-600 dark:border-gray-700 dark:text-gray-300'
+			? 'my-2 min-w-0 max-w-full break-words rounded-xl border border-base-200 p-3 text-xs text-base-600 dark:border-base-700 dark:text-base-300'
 			: ''}
 	>
 		<div role="status" aria-live="polite" aria-atomic="true">
@@ -134,7 +134,7 @@
 	     The height cap keeps a long plan from covering the input on a phone keyboard. -->
 	<div
 		class={visible
-			? 'min-w-0 max-w-full max-h-[30dvh] overflow-y-auto overscroll-contain break-words pt-1.5 pb-0.5 text-left text-xs text-gray-600 @2xl:max-h-[40dvh] dark:text-gray-300'
+			? 'min-w-0 max-w-full max-h-[30dvh] overflow-y-auto overscroll-contain break-words pt-1.5 pb-0.5 text-left text-xs text-base-600 @2xl:max-h-[40dvh] dark:text-base-300'
 			: ''}
 	>
 		<div class="flex flex-wrap items-start gap-x-3 gap-y-1">

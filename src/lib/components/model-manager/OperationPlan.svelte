@@ -11,7 +11,7 @@
 	const elapsed = (s: number) => s < 60 ? `${s} s elapsed` : `${Math.floor(s / 60)} min ${s % 60} s elapsed`;
 </script>
 
-<div class="min-w-0 max-w-full break-words text-xs text-gray-600 dark:text-gray-300">
+<div class="min-w-0 max-w-full break-words text-xs text-base-600 dark:text-base-300">
 	{#if operation}<p class="mb-1 break-all font-medium">{operation.model}</p>{/if}
 	<!-- Announce phase/cause changes, not the clock on every poll. -->
 	<div role="status" aria-live="polite" aria-atomic="true">

@@ -154,7 +154,7 @@
 		</div>
 
 		{#if view && win && box}
-			<div class="rounded-xl border border-gray-100/70 bg-gray-50/50 px-3 py-2.5 dark:border-white/[0.05] dark:bg-white/[0.02] space-y-1">
+			<div class="rounded-xl border border-base-100/70 bg-base-50/50 px-3 py-2.5 dark:border-white/[0.05] dark:bg-base-0/[0.02] space-y-1">
 				<h3 class="font-medium">{$i18n.t('This PC')}</h3>
 				{#if !win.enabled}
 					<p>{$i18n.t('No miner is set up on this PC (MINER_DIR is empty).')}</p>
@@ -177,7 +177,7 @@
 				{/if}
 			</div>
 
-			<div class="rounded-xl border border-gray-100/70 bg-gray-50/50 px-3 py-2.5 dark:border-white/[0.05] dark:bg-white/[0.02] space-y-1">
+			<div class="rounded-xl border border-base-100/70 bg-base-50/50 px-3 py-2.5 dark:border-white/[0.05] dark:bg-base-0/[0.02] space-y-1">
 				<h3 class="font-medium">{$i18n.t('Toolbox PC')}</h3>
 				{#if !box.enabled}
 					<p>
@@ -254,7 +254,7 @@
 						{#each view.connections as c (c.origin + c.url)}
 							<label class="flex items-start gap-2">
 								<input type="checkbox" class="mt-0.5" bind:checked={picked[c.origin]} on:change={() => (dirty = true)} />
-								<span>{c.name ?? c.id}<span class="block font-mono text-xs text-gray-500">{c.url}</span></span>
+								<span>{c.name ?? c.id}<span class="block font-mono text-xs text-base-500">{c.url}</span></span>
 							</label>
 						{/each}
 					</fieldset>
@@ -264,7 +264,7 @@
 				<label class="block text-xs" for="miner-tools">{$i18n.t('Other toolbox tool servers, not set up here yet (one address per line)')}</label>
 				<textarea id="miner-tools" class="w-full rounded border p-1 font-mono text-xs" rows="2" bind:value={otherText} on:input={() => (dirty = true)} placeholder="http://192.168.10.52:8001/"></textarea>
 				<p class="text-xs">{$i18n.t('Servers compare by address and port; the path does not matter.')}</p>
-				<button type="submit" class="rounded-lg border border-gray-200/70 px-2.5 py-1 text-xs text-gray-700 transition hover:bg-gray-100 disabled:opacity-50 dark:border-white/[0.08] dark:text-gray-300 dark:hover:bg-white/[0.05]" disabled={saving || !dirty || !!unreachable}>{$i18n.t('Save')}</button>
+				<button type="submit" class="rounded-lg border border-base-200/70 px-2.5 py-1 text-xs text-base-700 transition hover:bg-base-100 disabled:opacity-50 dark:border-white/[0.08] dark:text-base-300 dark:hover:bg-base-0/[0.05]" disabled={saving || !dirty || !!unreachable}>{$i18n.t('Save')}</button>
 			</form>
 
 			{#if view.events.length}
@@ -273,7 +273,7 @@
 					<ul class="mt-1 space-y-0.5">
 						{#each [...view.events].reverse() as ev}
 							<li>
-								<span class="text-gray-500">{ev.ts.slice(11, 19)}</span>
+								<span class="text-base-500">{ev.ts.slice(11, 19)}</span>
 								{$i18n.t(EVENT_WORDS[ev.event] ?? ev.event)}{#if ev.tool}&nbsp;({ev.tool}){/if}{#if ev.why}&nbsp;- {ev.why}{/if}{#if ev.error}: {ev.error}{/if}
 							</li>
 						{/each}

@@ -1164,10 +1164,16 @@
 		let filesystemUploadMachine = getFilesystemUploadMachine();
 		// fork 0.3.3: during an agent reply, images and text files go to the model directly
 		// (not to the terminal), as part of the message for its next step.
+		const attachChat = chatId;
 		const interjectDirect =
 			isActive &&
 			isDirectAttachment(file) &&
 			(await acceptsInterjections(chatId, history?.currentId ?? ''));
+		// merge review r4: another chat opened during the check: the file is not attached to it
+		if (chatId !== attachChat) {
+			toast.info($i18n.t('The chat changed before "{{name}}" was attached. Attach it again.', { name: file.name }));
+			return null;
+		}
 		if (interjectDirect) filesystemUploadMachine = null;
 
 		if (
