@@ -131,7 +131,10 @@ do not send the header keep the upstream full-output events. Structural events
 client in sync; if an update cannot be applied, the browser waits for the next full
 one.
 
-- New: `backend/open_webui/utils/output_tail.py`, `src/lib/utils/output-tail.ts`.
+**Removed on 0.13.5:** upstream now streams indexed deltas for continued replies too, so the
+fork's tail-only updates (`output_tail.py`, `output-tail.ts`, the header) were dropped.
+
+- New (until 0.13.5): `backend/open_webui/utils/output_tail.py`, `src/lib/utils/output-tail.ts`.
 - `middleware.py`: one import, one flag and the continued-reply branch of
   `flush_pending_delta_data` (marked `CUSTOM`).
 - `socket/main.py`: shared viewers merge tail updates (one import, one branch).
@@ -182,7 +185,7 @@ from the backend/test environment.
 With Playwright installed in your test environment:
 
 ```bash
-python3 -m pytest -q fork/tool-chain/test_custom_settings.py fork/tool-chain/test_output_tail.py
+python3 -m pytest -q fork/tool-chain/test_custom_settings.py
 node fork/tool-chain/browser-check.mjs
 node fork/tool-chain/browser-check-collapsed.mjs
 npx vite-node fork/tool-chain/benchmark.ts

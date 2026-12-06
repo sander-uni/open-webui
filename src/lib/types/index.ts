@@ -40,6 +40,8 @@ export type ChatContext = {
 	submitPrompt?: (prompt: string) => void;
 	/** The folder the chat's file panel shows on a machine, if it shows one there. */
 	getCurrentDirectory?: (machineId: string | null) => string | undefined;
+	/** fork: the main chat (not a side tab or a note's chat); only it takes Model Manager's model picks */
+	mainChat?: boolean;
 };
 
 export type WorkspaceContext = {

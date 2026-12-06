@@ -31,7 +31,7 @@ Run from the repository root with its supported Node version and dependencies:
 
 ```sh
 npm run test:frontend -- --run
-python3 -m pytest -q fork/tool-chain/test_output_tail.py \
+python3 -m pytest -q \
   fork/tool-chain/test_custom_settings.py fork/filesystem-sort/test_filesystem_sort.py
 npx vite build --config fork/filesystem-sort/vite.config.ts
 npx vite build --config fork/tool-chain/vite.config.ts

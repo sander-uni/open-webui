@@ -5,7 +5,8 @@
 	// settings (`modelEfforts`) and sent with every request of that model; without a pick nothing
 	// is sent, so a workspace model's own reasoning effort or the model's default applies.
 	import { getContext } from 'svelte';
-	import { models, settings } from '$lib/stores';
+	import { settings } from '$lib/stores';
+	import { getChatContext } from '$lib/components/chat/context';
 	import { updateUserSettings } from '$lib/apis/users';
 	import { getPresetEffort } from '$lib/apis/model-manager';
 	import Dropdown from '$lib/components/common/Dropdown.svelte';
@@ -21,6 +22,8 @@
 	} from './effort';
 
 	const i18n = getContext('i18n');
+	// fork on 0.13.5: the enclosing chat's models, the list its requests are built from (side tabs keep their own)
+	const { models } = getChatContext();
 
 	export let selectedModels: string[] = [];
 

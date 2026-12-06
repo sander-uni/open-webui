@@ -1,0 +1,56 @@
+"""Interjection run life cycle on 0.13.5 (merge review r1): the early run main.py starts before the
+engine answers, the reply's own run taking it over, the cleanup when it never does, and delivery to a
+reply resumed after a tool approval pause (take_for)."""
+
+import importlib.util
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+spec = importlib.util.spec_from_file_location(
+    'interjections_under_test', ROOT / 'backend' / 'open_webui' / 'utils' / 'interjections.py'
+)
+ij = importlib.util.module_from_spec(spec)
+sys.modules[spec.name] = ij  # dataclasses look their module up
+spec.loader.exec_module(ij)
+
+
+def fresh():
+    ij._runs.clear()
+    ij._returned.clear()
+
+
+def test_early_run_is_taken_over_by_the_reply():
+    fresh()
+    early = ij.start('c1', 'm1', 'u1')
+    assert ij.add('c1', 'm1', 'u1', 'sent while the prompt is read', []) not in (None, ij.FULL)
+    reply = ij.start('c1', 'm1', 'u1')  # the reply's handler, once the engine answers
+    assert [i.text for i in reply.pending] == ['sent while the prompt is read']
+    ij.finish(early)  # main.py's finally: nothing to give back, the reply's run stays
+    assert ij.state('c1', 'm1', 'u1')['accepting'] is True
+    assert ij.state('c1', 'm1', 'u1')['returned'] == []
+    assert [i.text for i in ij.take(reply)] == ['sent while the prompt is read']
+    ij.finish(reply)
+    assert ij.state('c1', 'm1', 'u1')['accepting'] is False
+
+
+def test_early_run_without_a_reply_gives_messages_back():
+    fresh()
+    early = ij.start('c1', 'm1', 'u1')
+    ij.add('c1', 'm1', 'u1', 'lost?', [])
+    ij.finish(early)  # the request failed before the engine answered
+    state = ij.state('c1', 'm1', 'u1')
+    assert state['accepting'] is False
+    assert [i['text'] for i in state['returned']] == ['lost?']
+    assert ij.add('c1', 'm1', 'u1', 'too late', []) is None
+
+
+def test_resumed_reply_takes_what_waited_during_the_pause():
+    fresh()
+    run = ij.start('c1', 'm1', 'u1')
+    ij.pause(run)  # tool approval
+    ij.add('c1', 'm1', 'u1', 'steer', [])
+    assert ij.take_for('c1', 'm1', 'other-user') == []
+    assert [i.text for i in ij.take_for('c1', 'm1', 'u1')] == ['steer']
+    assert ij.take_for('c1', 'm1', 'u1') == []
+    assert ij.take_for(None, 'm1', 'u1') == []

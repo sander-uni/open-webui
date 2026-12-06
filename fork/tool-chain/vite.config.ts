@@ -11,7 +11,9 @@ export default defineConfig({
 		alias: {
 			$lib: path('../../src/lib'),
 			'$app/navigation': path('./navigation.ts'),
-			'$app/environment': path('./environment.ts')
+			'$app/environment': path('./environment.ts'),
+			'$app/paths': path('./paths.ts'),
+			'$app/stores': path('./stores.ts')
 		},
 		conditions: ['browser', 'onnxruntime-web-use-extern-wasm']
 	},

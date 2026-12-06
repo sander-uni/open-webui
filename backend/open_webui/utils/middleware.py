@@ -3437,6 +3437,16 @@ async def resume_tool_calls(request, form_data, user, model, metadata, message) 
                 **({'files': display_files} if display_files else {}),
                 **({'embeds': embeds} if embeds else {}),
             }
+            # fork on 0.13.5 (merge review r1): messages sent during the approval pause go with this result,
+            # so the resumed model request reads them (as a message sent while tools run does)
+            waiting = interjections.take_for(chat_id, message_id, user.id)
+            if waiting:
+                block = await interjections.build(request, waiting, metadata, user)
+                output_parts.append({'type': 'input_text', 'text': '\n\n' + block['text'], 'interjection': True})
+                output_parts.extend(
+                    {'type': 'input_image', 'image_url': url, 'interjection': True} for url in block['images']
+                )
+                result_item['interjections'] = block['display']
             output = await complete_tool_call(chat_id, message_id, item, result_item)
         except ToolApprovalRequired:
             async with Chats.edit_message_output(chat_id, message_id) as saved:
@@ -6280,6 +6290,7 @@ async def streaming_chat_response_handler(response, ctx):
                         await pause_for_tool_approval(
                             metadata['chat_id'], metadata['message_id'], full_output(), form_data, metadata
                         )
+                        interjections.pause(interjection_run)  # fork on 0.13.5: resumed reply delivers them
                         await event_emitter({'type': 'chat:completion', 'data': {'output': full_output()}})
                         return
 
@@ -6288,8 +6299,12 @@ async def streaming_chat_response_handler(response, ctx):
                         await emit_message_error(round_error or 'The provider requested tools after tool use stopped.')
                         break
                     # The user sent a message meanwhile: stop here, and it is answered next with these results.
-                    if is_saved_chat_id(metadata.get('chat_id')) and await ChatMessages.has_queued_message(
-                        metadata['chat_id'], metadata['message_id']
+                    # fork on 0.13.5 (owner): never while the reply takes interjections; the run goes on and a
+                    # queued message is answered after it, as before the merge
+                    if (
+                        interjection_run is None
+                        and is_saved_chat_id(metadata.get('chat_id'))
+                        and await ChatMessages.has_queued_message(metadata['chat_id'], metadata['message_id'])
                     ):
                         break
 

@@ -1,4 +1,3 @@
-import { OUTPUT_TAIL_HEADER } from '$lib/utils/output-tail'; // CUSTOM
 import { OPENAI_API_BASE_URL, WEBUI_API_BASE_URL, WEBUI_BASE_URL } from '$lib/constants';
 
 export const getErrorMessage = (err: any, fallback = 'Server connection failed') => {
@@ -385,8 +384,7 @@ export const generateOpenAIChatCompletion = async (
 		method: 'POST',
 		headers: {
 			Authorization: `Bearer ${token}`,
-			'Content-Type': 'application/json',
-			[OUTPUT_TAIL_HEADER]: '1' // CUSTOM: accept tail-only updates for continued replies
+			'Content-Type': 'application/json'
 		},
 		credentials: 'include',
 		body: JSON.stringify(body)

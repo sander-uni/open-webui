@@ -39,7 +39,16 @@ def create_fixture(database: Path, *, static_directory: Path | None = None) -> F
         async with sessions() as session:
             yield session
 
+    @asynccontextmanager
+    async def get_async_db_context(db=None):  # 0.13.5: models/config.py reads through this
+        if db is not None:
+            yield db
+        else:
+            async with sessions() as session:
+                yield session
+
     db_module.get_async_db = get_async_db
+    db_module.get_async_db_context = get_async_db_context
     sys.modules[db_module.__name__] = db_module
 
     auth_module = ModuleType('open_webui.utils.auth')

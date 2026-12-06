@@ -265,6 +265,7 @@ from open_webui.utils.middleware import (
     publish_chat_failed_event,
 )
 from open_webui.utils.toolbox_hold import toolbox_run_end  # fork 0.3.8
+from open_webui.utils import interjections  # fork on 0.13.5
 from open_webui.utils.misc import get_response_error_detail, merge_model_params
 from open_webui.utils.model_ids import strip_provider_model_prefix
 from open_webui.utils.models import (
@@ -1743,6 +1744,7 @@ async def chat_completion(
 
     async def process_chat(request, form_data, user, metadata, model, tasks=None):
         error_detail = None
+        early_interjection_run = None  # fork on 0.13.5
         try:
             try:
                 target = (
@@ -1783,6 +1785,12 @@ async def chat_completion(
                 )
                 if paused:
                     return {'status': True, 'chat_id': metadata.get('chat_id'), 'paused': True}
+                # fork on 0.13.5 (merge review r1): a reply that offers tools takes the user's messages from
+                # here on, not only once the model starts answering; else they would go to upstream's queue
+                if form_data.get('tools'):
+                    early_interjection_run = interjections.start(
+                        metadata.get('chat_id'), metadata.get('message_id'), user.id
+                    )
                 # Titled after routing, on the model the router picked.
                 if is_new_chat and tasks and TASKS.TITLE_GENERATION in tasks and model.get('owned_by') == 'router':
                     title_tasks = {TASKS.TITLE_GENERATION: tasks.pop(TASKS.TITLE_GENERATION)}
@@ -1890,6 +1898,8 @@ async def chat_completion(
                 log.debug('Error cleaning up MCP clients: %s', e)
 
             await toolbox_run_end(metadata)  # fork 0.3.8: the run is over, let the toolbox miner go
+            # fork on 0.13.5: the reply never took the run over (error before it answered): what waits goes back
+            interjections.finish(early_interjection_run)
 
             # Deregister this task, then emit chat:active=false if no others remain
             try:

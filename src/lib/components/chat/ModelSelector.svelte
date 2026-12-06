@@ -9,7 +9,7 @@
 	import { resolveLocalizedModelName } from '$lib/utils/localizedContent';
 	import equal from 'fast-deep-equal';
 	import { getChatContext } from '$lib/components/chat/context';
-	const { models } = getChatContext();
+	const { models, mainChat } = getChatContext();
 
 	const i18n = getContext('i18n');
 
@@ -62,9 +62,10 @@
 		}
 	}
 
-	// fork: a model loaded from Admin Settings > Model Manager becomes the picked model
+	// fork: a model loaded from Admin Settings > Model Manager becomes the picked model of the main
+	// chat (on 0.13.5 side tabs and notes' chats stay mounted with their own selectors)
 	let selectRequestSeen = Date.now();
-	$: if ($modelSelectRequest && $modelSelectRequest.at > selectRequestSeen && !disabled) {
+	$: if (mainChat && $modelSelectRequest && $modelSelectRequest.at > selectRequestSeen && !disabled) {
 		const wanted = $modelSelectRequest.id;
 		const match =
 			($models ?? []).find((m) => m.id === wanted) ??

@@ -3,6 +3,7 @@ import {
 	COMPACTION_ITEM_TYPE,
 	getInlineFileFromToolOutput,
 	getMessageText,
+	isHiddenToolCall,
 	type OutputDetailToken,
 	type OutputDisplayItem,
 	type OutputItem,
@@ -112,7 +113,12 @@ function hasNote(item: OutputItem | undefined): boolean {
 }
 
 function isStep(item: OutputItem | undefined): boolean {
-	return !!item && (item.type !== 'function_call_output' || hasNote(item)) && !isEmptyMessage(item);
+	return (
+		!!item &&
+		(item.type !== 'function_call_output' || hasNote(item)) &&
+		!isEmptyMessage(item) &&
+		!isHiddenToolCall(item) // fork on 0.13.5: upstream's hidden calls (skill preloads) render nothing
+	);
 }
 
 /**
@@ -165,7 +171,9 @@ function computeGroupStarts(
 			start = -1;
 			return;
 		}
-		if (isSkippedCall(item)) {
+		if (isHiddenToolCall(item)) {
+			// fork on 0.13.5: renders nothing (buildOutputDisplayItems skips it), so it is in no group
+		} else if (isSkippedCall(item)) {
 			// Renders in the input area, so it never opens a group, but it stays with the one it is in.
 			if (start >= 0) starts.set(index, start);
 		} else if (DETAIL_TYPES.has(item.type ?? '')) {
@@ -491,7 +499,9 @@ export function buildWindowDisplayItems(
 			}
 		: undefined;
 	const items = buildOutputDisplayItems(output, window?.extras ?? extras, groupOf);
-	const details = output.filter((item) => DETAIL_TYPES.has(item.type ?? '') && !isSkippedCall(item));
+	const details = output.filter(
+		(item) => DETAIL_TYPES.has(item.type ?? '') && !isSkippedCall(item) && !isHiddenToolCall(item)
+	);
 	let index = 0;
 	items.forEach((item, position) => {
 		const tokens =

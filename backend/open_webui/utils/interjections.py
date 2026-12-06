@@ -175,6 +175,18 @@ def take(run: Optional[Run]) -> list:
     return out
 
 
+def take_for(chat_id: Optional[str], message_id: Optional[str], user_id: str) -> list:
+    """fork on 0.13.5 (merge review r1): what waits for a reply resumed after a tool approval pause."""
+    if not chat_id or not message_id:
+        return []
+    with _lock:
+        run = _run_for(chat_id, message_id, user_id)
+        if run is None:
+            return []
+        out, run.pending = run.pending, []
+    return out
+
+
 def _run_for(chat_id: str, message_id: str, user_id: str) -> Optional[Run]:
     run = _runs.get((chat_id, message_id))
     return run if run is not None and run.user_id == user_id else None

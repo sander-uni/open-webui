@@ -239,7 +239,8 @@
 		temporary: temporaryChat,
 		audioQueue,
 		submitPrompt: (prompt) => submitHandler(prompt),
-		getCurrentDirectory: (machineId) => tabs?.getCurrentDirectory(machineId)
+		getCurrentDirectory: (machineId) => tabs?.getCurrentDirectory(machineId),
+		mainChat: !tabbed && !embedded // fork
 	});
 	export let embeddedTitle = '';
 	export let embeddedChats = [];
