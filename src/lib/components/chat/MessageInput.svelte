@@ -331,7 +331,7 @@
 	export let onQueueSendNow: (id: string) => void = () => {};
 	export let onQueueEdit: (id: string) => void = () => {};
 	export let onQueueDelete: (id: string) => void = () => {};
-	export let onUpdate: (data?: { file?: any }) => void = () => {};
+	export let onUpdate: (data?: { file?: any; chatId?: string }) => void = () => {};
 	export let chatTasks = [];
 
 	let inputContent = null;
@@ -1205,17 +1205,27 @@
 		files = [...files, fileItem];
 		if (mayInterject) {
 			const interjectDirect = await acceptsInterjections(chatId, history?.currentId ?? '');
-			const dropPlaceholder = () => (files = files.filter((item) => item.itemId !== tempItemId));
+			// merge review r8: a message sent meanwhile may hold this placeholder: it fails there too (as a
+			// failed upload does), so that message never waits for it
+			const dropPlaceholder = (error: string) => {
+				fileItem.status = 'error';
+				fileItem.error = error;
+				files = files.filter((item) => item.itemId !== tempItemId);
+				onUpdate({ file: fileItem, chatId: attachChat });
+			};
 			// merge review r4: another chat opened during the check: the file is not attached to it
 			// (a new chat receiving its id is not another chat)
 			if (attachChat && chatId !== attachChat) {
-				dropPlaceholder();
-				toast.info($i18n.t('The chat changed before "{{name}}" was attached. Attach it again.', { name: file.name }));
+				const changed = $i18n.t('The chat changed before "{{name}}" was attached. Attach it again.', {
+					name: file.name
+				});
+				dropPlaceholder(changed);
+				toast.info(changed);
 				return null;
 			}
 			if (interjectDirect) filesystemUploadMachine = null;
 			else if (!filesystemUploadMachine && !uploadCapable) {
-				dropPlaceholder();
+				dropPlaceholder($i18n.t('Model(s) do not support file upload'));
 				toast.error($i18n.t('Model(s) do not support file upload'));
 				return null;
 			}

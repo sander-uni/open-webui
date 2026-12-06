@@ -52,6 +52,7 @@ MAX_PENDING = 20
 RETURNED_TTL_S = 24 * 3600  # undelivered messages kept for the browser to take back
 PAUSED_TTL_S = 7 * 24 * 3600  # a paused reply nobody resumes
 MAX_RETURNED = 200
+MAX_KNOWN = 2000  # merge review r8: replies whose message ids the server remembers
 TEXT_EXTENSIONS = {
     'txt', 'md', 'markdown', 'rst', 'log', 'csv', 'tsv', 'json', 'jsonl', 'yaml', 'yml', 'toml', 'ini',
     'cfg', 'conf', 'env', 'xml', 'html', 'htm', 'css', 'scss', 'js', 'mjs', 'cjs', 'ts', 'tsx', 'jsx',
@@ -109,11 +110,25 @@ def _expire(now: float) -> None:
     for key in [k for k, v in _known.items() if now - v[2] > RETURNED_TTL_S and k not in _runs]:
         del _known[key]
         _delivered.pop(key, None)
+    # merge review r8 (Gemini 015): bounded like the returned ones (oldest ended replies first)
+    if len(_known) > MAX_KNOWN:
+        for key in sorted((k for k in _known if k not in _runs), key=lambda k: _known[k][2])[: len(_known) - MAX_KNOWN]:
+            del _known[key]
+            _delivered.pop(key, None)
+
+
+def _touch_known(key: tuple[str, str], now: float) -> None:
+    """merge review r8 (Gemini 015): a reply's record lasts a day from its last change (a run ending or a
+    delivery), not from its first message: a reply paused for days keeps it (lock held)."""
+    known = _known.get(key)
+    if known is not None:
+        _known[key] = (known[0], known[1], now)
 
 
 def _keep_returned(run: Run, now: float, with_in_flight: bool = True) -> None:
     """Undelivered messages of an ended run, for the browser to take back (lock held). In-flight ones only
     when the step that took them is gone (with_in_flight); else that step delivers them or gives them back."""
+    _touch_known((run.chat_id, run.message_id), now)
     items, run.pending = run.pending, []
     if with_in_flight:
         items, run.in_flight = run.in_flight + items, []
@@ -198,6 +213,7 @@ def delivered(chat_id: Optional[str], message_id: Optional[str], user_id: str, i
         if run is not None:
             run.in_flight = [i for i in run.in_flight if i.id not in ids]
         _delivered.setdefault((chat_id, message_id), set()).update(ids)
+        _touch_known((chat_id, message_id), time.time())
 
 
 def take_for(chat_id: Optional[str], message_id: Optional[str], user_id: str) -> list:
@@ -297,8 +313,9 @@ def state(chat_id: str, message_id: str, user_id: str) -> dict:
         known = _known.get((chat_id, message_id))
         mine = known is not None and known[0] == user_id
         return {
-            # merge review r7: messages a step still holds count as waiting, so the browser asks again
-            'accepting': bool(run and (run.accepting or run.in_flight)),
+            # merge review r8 (Gemini 015): only a run that takes messages; a stopped run's in-flight ones are
+            # still listed as pending below, so the browser keeps them waiting and asks again
+            'accepting': bool(run and run.accepting),
             'paused': bool(run and run.paused),
             'pending': [_item(i) for i in run.in_flight + run.pending] if run else [],
             'returned': returned,

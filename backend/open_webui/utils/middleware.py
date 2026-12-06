@@ -3627,9 +3627,14 @@ async def pause_for_tool_approval(chat_id: str, message_id: str, output: list[di
         },
         touch=False,
     )
-    event_emitter = await get_event_emitter(metadata, update_db=False)
-    if event_emitter:
-        await event_emitter({'type': 'chat:active', 'data': {'active': True}})
+    # fork on 0.13.5 (merge review r8, Gemini 015): the pause is saved (with any interjections); a failed
+    # notice must not make the caller treat it as unsaved
+    try:
+        event_emitter = await get_event_emitter(metadata, update_db=False)
+        if event_emitter:
+            await event_emitter({'type': 'chat:active', 'data': {'active': True}})
+    except Exception:
+        log.exception('tool approval pause: notice failed')
 
 
 def get_response_data(response):

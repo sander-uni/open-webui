@@ -2685,11 +2685,13 @@
 		await onUpdate();
 	};
 
-	const onUpdate = async ({ file }: { file?: any } = {}) => {
+	const onUpdate = async ({ file, chatId: fileChat }: { file?: any; chatId?: string } = {}) => {
+		// merge review r8: a file picked in another chat updates that chat's queue
+		const queueChat = fileChat || $chatId;
 		if (file?.itemId) {
 			chatRequestQueues.update((q) => ({
 				...q,
-				[$chatId]: (q[$chatId] ?? []).map((message) =>
+				[queueChat]: (q[queueChat] ?? []).map((message) =>
 					(message.files ?? []).some((item) => item.itemId === file.itemId)
 						? {
 								...message,
@@ -3801,9 +3803,19 @@
 	};
 
 	let processingQueueChats = new Set<string>();
+	// merge review r8: chats whose queue was asked for while its lane was busy; asked again when it frees
+	const queueRecheck = new Set<string>();
+	const releaseQueue = (targetChatId: string) => {
+		processingQueueChats.delete(targetChatId);
+		if (queueRecheck.delete(targetChatId) && $chatId === targetChatId) void processNextInQueue(targetChatId);
+	};
 
 	const processNextInQueue = async (targetChatId: string) => {
-		if (processingQueueChats.has(targetChatId) || targetChatId !== $chatId) return;
+		if (processingQueueChats.has(targetChatId)) {
+			queueRecheck.add(targetChatId);
+			return;
+		}
+		if (targetChatId !== $chatId) return;
 
 		const queue = $chatRequestQueues[targetChatId];
 		if (!queue || queue.length === 0 || queue[0].error) return;
@@ -3829,7 +3841,10 @@
 				return;
 			}
 			const currentBackendQueue = usesBackendQueue(current.flatMap((m) => m.files ?? []));
-			if (running && !viaReply && !currentBackendQueue) return;
+			// merge review r8: the reply may have ended during that wait
+			const latest = history.currentId ? history.messages[history.currentId] : null;
+			const runningNow = latest?.role === 'assistant' && !latest.done;
+			if (runningNow && !viaReply && !currentBackendQueue) return;
 			const boundary = current.findIndex((entry) =>
 				(entry.files ?? []).some((file: any) => file.type === 'filesystem')
 			);
@@ -3893,7 +3908,7 @@
 				]
 			}));
 		} finally {
-			processingQueueChats.delete(targetChatId);
+			releaseQueue(targetChatId);
 		}
 	};
 
@@ -3969,6 +3984,7 @@
 			}));
 		} finally {
 			processingQueueChats.delete(targetChatId);
+			queueRecheck.delete(targetChatId);
 			// Completion can arrive before submitPrompt returns, while the queue is locked.
 			if ($chatId === targetChatId) {
 				await processNextInQueue(targetChatId);
@@ -5042,8 +5058,10 @@
 					return { status: 'rejected' as const };
 				};
 				// merge review r7: messages already waiting in this browser's queue go first, in order; the
-				// queue hands them (and this one) to the reply as interjections when it takes them
-				if (($chatRequestQueues[sentChat] ?? []).length > 0) {
+				// queue hands them (and this one) to the reply as interjections when it takes them.
+				// merge review r8: also while the chat's lane is busy (a queue drain or an earlier draft still
+				// being sent): one send at a time per chat, so nothing overtakes
+				if (($chatRequestQueues[sentChat] ?? []).length > 0 || processingQueueChats.has(sentChat)) {
 					chatRequestQueues.update((q) => ({
 						...q,
 						[sentChat]: [...(q[sentChat] ?? []), { id: uuidv4(), prompt: draftText, files: draftFiles }]
@@ -5051,55 +5069,60 @@
 					void processNextInQueue(sentChat);
 					return { status: 'rejected' };
 				}
-				let accepting = false;
+				processingQueueChats.add(sentChat);
 				try {
-					accepting = await acceptsInterjections(sentChat, running.id);
-				} catch {
-					accepting = false;
-				}
-				if (moved()) return giveBack();
-				if (accepting) {
+					let accepting = false;
 					try {
-						if (await sendInterjection(sentChat, running.id, draftText, draftFiles, true)) {
-							return { status: 'rejected' };
-						}
-					} catch (e) {
-						toast.error(`${e}`);
-						return giveBack();
+						accepting = await acceptsInterjections(sentChat, running.id);
+					} catch {
+						accepting = false;
 					}
 					if (moved()) return giveBack();
-				}
-				// Not taken by the reply: Open WebUI's own handling for this draft, as upstream does it (its queue
-				// with messages that wait in order, or stop-and-send when the user turned the queue off).
-				const last = history.currentId ? history.messages[history.currentId] : null;
-				const stillRunning = last?.role === 'assistant' && !last.done;
-				const queueOn = $settings?.enableMessageQueue ?? true;
-				const unfinished = draftFiles.some((file) => ['uploading', 'error'].includes(file?.status));
-				// merge review r7: stop-and-send only with finished attachments and nothing waiting before it
-				if (
-					stillRunning &&
-					!queueOn &&
-					!unfinished &&
-					!($chatRequestQueues[sentChat] ?? []).length &&
-					!usesBackendQueue(draftFiles)
-				) {
-					await stopResponse(false);
-					await tick();
-					if (moved()) return giveBack();
+					if (accepting) {
+						try {
+							if (await sendInterjection(sentChat, running.id, draftText, draftFiles, true)) {
+								return { status: 'rejected' };
+							}
+						} catch (e) {
+							toast.error(`${e}`);
+							return giveBack();
+						}
+						if (moved()) return giveBack();
+					}
+					// Not taken by the reply: Open WebUI's own handling for this draft, as upstream does it (its queue
+					// with messages that wait in order, or stop-and-send when the user turned the queue off).
+					const last = history.currentId ? history.messages[history.currentId] : null;
+					const stillRunning = last?.role === 'assistant' && !last.done;
+					const queueOn = $settings?.enableMessageQueue ?? true;
+					const unfinished = draftFiles.some((file) => ['uploading', 'error'].includes(file?.status));
+					// merge review r7: stop-and-send only with finished attachments and nothing waiting before it
+					if (
+						stillRunning &&
+						!queueOn &&
+						!unfinished &&
+						!($chatRequestQueues[sentChat] ?? []).length &&
+						!usesBackendQueue(draftFiles)
+					) {
+						await stopResponse(false);
+						await tick();
+						if (moved()) return giveBack();
+						return (await submitPrompt(draftText, draftFiles)) ?? { status: 'rejected' };
+					}
+					if (
+						($chatRequestQueues[sentChat] ?? []).length > 0 ||
+						unfinished ||
+						(stillRunning && !usesBackendQueue(draftFiles))
+					) {
+						chatRequestQueues.update((q) => ({
+							...q,
+							[sentChat]: [...(q[sentChat] ?? []), { id: uuidv4(), prompt: draftText, files: draftFiles }]
+						}));
+						return { status: 'rejected' };
+					}
 					return (await submitPrompt(draftText, draftFiles)) ?? { status: 'rejected' };
+				} finally {
+					releaseQueue(sentChat);
 				}
-				if (
-					($chatRequestQueues[sentChat] ?? []).length > 0 ||
-					unfinished ||
-					(stillRunning && !usesBackendQueue(draftFiles))
-				) {
-					chatRequestQueues.update((q) => ({
-						...q,
-						[sentChat]: [...(q[sentChat] ?? []), { id: uuidv4(), prompt: draftText, files: draftFiles }]
-					}));
-					return { status: 'rejected' };
-				}
-				return (await submitPrompt(draftText, draftFiles)) ?? { status: 'rejected' };
 			}
 		}
 

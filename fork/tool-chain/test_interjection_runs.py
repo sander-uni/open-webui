@@ -125,8 +125,8 @@ def test_stop_while_a_step_holds_messages_leaves_them_to_that_step():
     ij.add('c1', 'm1', 'u1', 'later', [])
     ij.end_chat('c1', 'u1')  # Stop
     state = ij.state('c1', 'm1', 'u1')
-    assert state['accepting'] is True  # still in flight: the browser asks again
-    assert [i['text'] for i in state['pending']] == ['held']
+    assert state['accepting'] is False  # merge review r8: takes nothing new (a file pick routes normally)
+    assert [i['text'] for i in state['pending']] == ['held']  # still in flight: the browser asks again
     assert [i['text'] for i in state['returned']] == ['later']
     assert ij.add('c1', 'm1', 'u1', 'too late', []) is None  # nothing new is taken
     ij.put_back('c1', 'm1', 'u1', taken)  # the cancelled step gives it back
@@ -153,3 +153,29 @@ def test_the_server_record_knows_delivered_and_taken_back_messages():
     assert state['known'] is True and state['returned'] == []  # known, listed nowhere: nothing to restore
     assert ij.state('c1', 'm1', 'someone-else')['known'] is False
     assert ij.state('c1', 'unknown-reply', 'u1')['known'] is False
+
+
+def test_the_record_lasts_a_day_from_the_run_end_not_the_first_message():
+    """merge review r8 (Gemini 015): a reply paused for days still knows its messages when it ends."""
+    fresh()
+    run = ij.start('c1', 'm1', 'u1')
+    a = ij.add('c1', 'm1', 'u1', 'a', [])
+    taken = ij.take(run)
+    ij.delivered('c1', 'm1', 'u1', taken)
+    ij.pause(run)
+    old = ij._known[('c1', 'm1')]
+    ij._known[('c1', 'm1')] = (old[0], old[1], old[2] - 3 * 24 * 3600)  # the message came three days ago
+    ij.end_message('c1', 'm1', 'u1')  # resumed and ended now
+    state = ij.state('c1', 'm1', 'u1')
+    assert state['known'] is True and state['delivered'] == [a]
+
+
+def test_the_record_is_bounded():
+    fresh()
+    for n in range(ij.MAX_KNOWN + 5):
+        run = ij.start('c1', f'm{n}', 'u1')
+        ij.add('c1', f'm{n}', 'u1', 'x', [])
+        ij.finish(run)
+    ij.state('c1', 'm0', 'u1')
+    assert len(ij._known) <= ij.MAX_KNOWN
+    assert ij.state('c1', f'm{ij.MAX_KNOWN + 4}', 'u1')['known'] is True

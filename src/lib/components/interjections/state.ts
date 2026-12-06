@@ -207,13 +207,16 @@ const settle = async (chatId: string, messageId: string, local: PendingInterject
 	try {
 		const state = await getInterjectionState(localStorage.token, chatId, messageId);
 		returned = fromServer(chatId, messageId, state.returned, 'not_delivered');
-		// merge review r3: what the server still holds for its next step stays pending
-		if (state.accepting) waiting = new Set((state.pending ?? []).map((i) => i.id));
+		// merge review r3: what the server still holds for its next step stays pending (r8: also a
+		// stopped run's in-flight ones; the server lists nothing as pending once the run is over)
+		waiting = new Set((state.pending ?? []).map((i) => i.id));
 		// merge review r7: the server is the record; the browser's copy only when it does not know the reply
 		delivered = new Set(state.delivered ?? []);
 		serverKnows = !!state.known;
 	} catch {
-		/* the server can't say: the browser's copy below */
+		// merge review r8: the server can't say now (it may still deliver them): they stay waiting and
+		// are asked about again; the browser's copy comes back only when the server says it does not know
+		waiting = new Set(local.map((i) => i.id));
 	}
 	const still = local.filter((i) => waiting.has(i.id));
 	const key = `${chatId}:${messageId}`;
@@ -292,6 +295,9 @@ export const syncInterjections = async (chatId: string, history: any) => {
 	// (taken back in another tab, delivered, or returned below) are not shown as waiting here
 	// merge review r7: only what the server still holds for a next step is waiting (returned ones come back below)
 	const onServer = new Set((state.pending ?? []).map((i) => i.id));
+	// merge review r8: the browser's waiting ones the server no longer holds are settled by the reply's own
+	// record (delivered, taken back, returned, or unknown to a restarted server), never just dropped
+	const gone = (get(pendingInterjections)[chatId] ?? []).filter((i) => !onServer.has(i.id));
 	pendingInterjections.update((all) => {
 		const mine = (all[chatId] ?? []).filter((i) => onServer.has(i.id));
 		const have = new Set(mine.map((i) => i.id));
@@ -305,6 +311,9 @@ export const syncInterjections = async (chatId: string, history: any) => {
 		chatId,
 		(state.returned ?? []).flatMap((i) => fromServer(chatId, i.message_id, [i], 'not_delivered'))
 	);
+	const byReply = new Map<string, PendingInterjection[]>();
+	for (const item of gone) byReply.set(item.messageId, [...(byReply.get(item.messageId) ?? []), item]);
+	for (const [messageId, items] of byReply) settle(chatId, messageId, items);
 };
 
 /** The input box takes them; the server forgets the ones it kept. */

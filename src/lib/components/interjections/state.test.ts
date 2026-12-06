@@ -61,8 +61,8 @@ describe('tracking', () => {
 		expect(get(pendingInterjections).c.map((p) => p.id)).toEqual(['b']);
 		expect(takeReturned('c')).toEqual([]);
 		history.messages.m.done = true;
-		// the server lost its copy (restart): the browser's own copy comes back
-		vi.stubGlobal('fetch', vi.fn(async () => json({ detail: 'x' }, 500)));
+		// the server lost its copy (restart; merge review r8: it says so, a failed request is asked again)
+		vi.stubGlobal('fetch', vi.fn(async () => json({ accepting: false, known: false, pending: [], returned: [] })));
 		trackInterjections('c', history);
 		expect(get(pendingInterjections).c).toEqual([]);
 		await vi.waitFor(() => expect(get(returnedInterjections).c?.length).toBe(1));
@@ -229,10 +229,40 @@ describe('0.13.5 merge review', () => {
 	});
 
 	it('opening a chat drops waiting messages the server no longer holds (taken back elsewhere)', async () => {
-		vi.stubGlobal('fetch', vi.fn(async () => json({ pending: [{ id: 'keep', text: 'k', files: [], message_id: 'm' }], returned: [] })));
+		vi.stubGlobal('fetch', vi.fn(async () => json({ accepting: true, known: true, delivered: [],
+			pending: [{ id: 'keep', text: 'k', files: [], message_id: 'm' }], returned: [] })));
 		pendingInterjections.set({ c6: [{ ...item('gone'), chatId: 'c6' }, { ...item('keep'), chatId: 'c6' }] });
 		await syncInterjections('c6', null);
+		await new Promise((r) => setTimeout(r, 20));
 		expect(get(pendingInterjections).c6.map((p) => p.id)).toEqual(['keep']);
+		expect(get(returnedInterjections).c6 ?? []).toEqual([]); // the server knows it: not restored
+	});
+
+	it('opening a chat after a server restart gives back the waiting ones it lost', async () => {
+		vi.stubGlobal('fetch', vi.fn(async () => json({ accepting: false, known: false, pending: [], returned: [] })));
+		pendingInterjections.set({ c8: [{ ...item('lost'), chatId: 'c8' }] });
+		await syncInterjections('c8', null);
+		await vi.waitFor(() => expect(get(returnedInterjections).c8?.map((p) => p.id)).toEqual(['lost']));
+		expect(get(pendingInterjections).c8).toEqual([]);
+	});
+
+	it('a failed status request keeps them waiting and asks again (the server may still deliver them)', async () => {
+		vi.useFakeTimers();
+		let up = false;
+		vi.stubGlobal('fetch', vi.fn(async () => {
+			if (!up) throw new TypeError('network down');
+			return json({ accepting: false, known: true, delivered: ['a'], pending: [], returned: [] });
+		}));
+		pendingInterjections.set({ c: [item('a')] });
+		const history = { messages: { m: { done: true, output: [] } } };
+		trackInterjections('c', history);
+		await vi.waitFor(() => expect(get(pendingInterjections).c.map((p) => p.id)).toEqual(['a']));
+		expect(get(returnedInterjections).c ?? []).toEqual([]); // not restored while the server can't say
+		up = true; // back: it was delivered
+		await vi.advanceTimersByTimeAsync(1100);
+		await vi.waitFor(() => expect(get(pendingInterjections).c).toEqual([]));
+		expect(get(returnedInterjections).c ?? []).toEqual([]);
+		vi.useRealTimers();
 	});
 
 	it('a reply the browser saw end while the server still holds its messages is asked again', async () => {
