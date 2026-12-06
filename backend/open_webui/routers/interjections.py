@@ -17,6 +17,9 @@ router = APIRouter()
 class InterjectionForm(BaseModel):
     text: str = Field(default='', max_length=200_000)
     files: list[dict] = Field(default_factory=list, max_length=20)
+    # fork on 0.13.5 (merge review r11): the browser's id for this message; a repeat of a send whose answer was
+    # lost gets the same interjection back instead of a second one
+    client_id: str | None = Field(default=None, max_length=64)
 
 
 @router.get('/{chat_id}')
@@ -36,7 +39,7 @@ async def add_interjection(chat_id: str, message_id: str, form: InterjectionForm
         raise HTTPException(status_code=400, detail='Empty message')
     if sum(len(f.get('content') or '') for f in form.files if isinstance(f.get('content'), str)) > 2_000_000:
         raise HTTPException(status_code=413, detail='The attached text is too large for a message to the running reply.')
-    interjection_id = interjections.add(chat_id, message_id, user.id, form.text, form.files)
+    interjection_id = interjections.add(chat_id, message_id, user.id, form.text, form.files, form.client_id)
     if interjection_id is None:
         raise HTTPException(status_code=409, detail='This reply takes no more messages')
     if interjection_id == interjections.FULL:

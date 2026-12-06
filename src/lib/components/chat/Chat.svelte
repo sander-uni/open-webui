@@ -6,6 +6,7 @@
 		syncInterjections,
 		trackInterjections
 	} from '$lib/components/interjections/state'; // fork 0.3.3 (0.3.5: sync, keepUnsent)
+	import { UncertainSend } from '$lib/apis/interjections'; // fork on 0.13.5 (merge review r11)
 	import { effortParams } from '$lib/components/model-manager/effort'; // fork 0.4.0
 	import { recordModelUse } from '$lib/components/model-manager/picks'; // fork
 	import { getMachines } from '$lib/apis/machines';
@@ -2622,6 +2623,7 @@
 		}
 
 		// Create file items first
+		const webChat = $chatId; // fork on 0.13.5 (merge review r11, Gemini 018): the chat they were added in
 		const fileItems = urls.map((url) => ({
 			type: 'text',
 			name: url,
@@ -2629,7 +2631,8 @@
 			status: 'uploading',
 			context: 'full',
 			url,
-			error: ''
+			error: '',
+			itemId: uuidv4()
 		}));
 
 		// Display all items at once
@@ -2675,6 +2678,11 @@
 							}
 						};
 					}
+				} else {
+					// merge review r11: no content came back: failed (a message waiting for it must not wait for ever)
+					fileItem.status = 'error';
+					fileItem.error = $i18n.t('Failed to upload file.');
+					files = files.filter((f) => f !== fileItem);
 				}
 
 				files = [...files];
@@ -2683,6 +2691,8 @@
 				fileItem.error = `${e}`;
 				files = files.filter((f) => f.name !== fileItem.name);
 				toast.error(`${e}`);
+			} finally {
+				onUpdate({ file: fileItem, chatId: webChat }); // merge review r11: also a message waiting in the queue
 			}
 		}
 
@@ -3730,8 +3740,9 @@
 				// merge review r9-r10 (Gemini 016/017): a reply still running gets the messages that waited here
 				// while another chat was open, once the draft and settings are in place
 				const shown = history.currentId ? history.messages[history.currentId] : null;
-				if (!signal.aborted && $chatId === chatIdProp && shown?.role === 'assistant' && !shown.done) {
-					void processNextInQueue(chatIdProp);
+				// r11 (Gemini 018): by the loaded chat's id (a chat started from the home page has no chatIdProp)
+				if (!signal.aborted && id && $chatId === id && shown?.role === 'assistant' && !shown.done) {
+					void processNextInQueue(id);
 				}
 				return true;
 			} else {
@@ -3820,8 +3831,22 @@
 		if (queueRecheck.delete(targetChatId) && $chatId === targetChatId) void processNextInQueue(targetChatId);
 	};
 
-	const unfinishedEntry = (m: any) =>
-		(m?.files ?? []).some((file: any) => ['uploading', 'error'].includes(file?.status));
+	// merge review r11 (Sol + Gemini 018): a message whose send or upload failed stays for the user and is passed
+	// over; one still uploading is waited for
+	const failedEntry = (m: any) => !!m?.error || (m?.files ?? []).some((file: any) => file?.status === 'error');
+	const uploadingEntry = (m: any) => (m?.files ?? []).some((file: any) => file?.status === 'uploading');
+	// merge review r11 (Sol): a send whose answer was lost is asked again a little later (same id)
+	const queueRetryTimers = new Map<string, ReturnType<typeof setTimeout>>();
+	const retryQueueLater = (targetChatId: string) => {
+		if (queueRetryTimers.has(targetChatId)) return;
+		queueRetryTimers.set(
+			targetChatId,
+			setTimeout(() => {
+				queueRetryTimers.delete(targetChatId);
+				void processNextInQueue(targetChatId);
+			}, 5000)
+		);
+	};
 
 	const processNextInQueue = async (targetChatId: string) => {
 		if (processingQueueChats.has(targetChatId)) {
@@ -3832,14 +3857,52 @@
 
 		// merge review r10: a message that failed to send stays in the queue for the user (edit, send now,
 		// delete); the others go on without it, in order
-		const queue = ($chatRequestQueues[targetChatId] ?? []).filter((m) => !m.error);
-		if (queue.length === 0 || unfinishedEntry(queue[0])) return;
+		const queue = ($chatRequestQueues[targetChatId] ?? []).filter((m) => !failedEntry(m));
+		if (queue.length === 0 || uploadingEntry(queue[0])) return;
 		const lastMessage = history.currentId ? history.messages[history.currentId] : null;
 		const running = lastMessage?.role === 'assistant' && !lastMessage.done;
 
 		processingQueueChats.add(targetChatId);
 		let unsent: typeof queue = [];
+		const putBack = () => {
+			const back = unsent;
+			unsent = [];
+			chatRequestQueues.update((q) => ({ ...q, [targetChatId]: [...back, ...(q[targetChatId] ?? [])] }));
+		};
 		try {
+			// merge review r11 (Sol): a message whose send may have reached a reply is first asked about again with
+			// the same id (the server recognises it): taken, or not taken (then the normal way below)
+			for (;;) {
+				const head = ($chatRequestQueues[targetChatId] ?? []).find((m) => !failedEntry(m));
+				if (!head?.postedTo || $chatId !== targetChatId) break;
+				chatRequestQueues.update((q) => ({
+					...q,
+					[targetChatId]: (q[targetChatId] ?? []).filter((m) => m.id !== head.id)
+				}));
+				unsent = [head];
+				let took = false;
+				try {
+					took = await sendInterjection(targetChatId, head.postedTo, head.prompt, head.files ?? [], true, head.id);
+				} catch (error) {
+					if (error instanceof UncertainSend) {
+						putBack();
+						retryQueueLater(targetChatId);
+						return;
+					}
+					toast.error(`${error}`);
+					keepUnsent(targetChatId, head.prompt, head.files ?? []);
+					unsent = [];
+					continue;
+				}
+				if (took) {
+					unsent = [];
+					continue;
+				}
+				unsent = [{ ...head, postedTo: undefined }];
+				putBack();
+				break;
+			}
+			if ($chatId !== targetChatId) return;
 			// fork on 0.13.5 (merge review, Gemini 012 1.2 + 013 7): a running reply that takes interjections
 			// gets the queued messages at its next step (any chat: side and folder tabs, temporary chats);
 			// otherwise Open WebUI's own handling: its backend queue, or wait for the reply's end
@@ -3847,16 +3910,17 @@
 				running && !!targetChatId && (await acceptsInterjections(targetChatId, lastMessage.id));
 			// merge review r7: the queue as it is after that wait
 			if ($chatId !== targetChatId) return;
-			const live = ($chatRequestQueues[targetChatId] ?? []).filter((m) => !m.error);
-			// merge review r10 (Sol): another reply opened meanwhile (an edit or regenerate): ask again for it
+			const live = ($chatRequestQueues[targetChatId] ?? []).filter((m) => !failedEntry(m));
+			// merge review r10 (Sol): another reply opened meanwhile (an edit or regenerate): ask again for it.
+			// r11 (Gemini 018): also when the old one took none (its answer says nothing about the new one)
 			const shownNow = history.currentId ? history.messages[history.currentId] : null;
-			if (viaReply && shownNow?.id !== lastMessage.id) {
+			if (running && shownNow?.id !== lastMessage.id) {
 				queueRecheck.add(targetChatId);
 				return;
 			}
 			// merge review r10 (Gemini 017): a reply that takes interjections gets the ready ones one by one up to
 			// the first still uploading; Open WebUI's own send waits until all are ready (it joins them)
-			const ready = live.findIndex(unfinishedEntry);
+			const ready = live.findIndex(uploadingEntry);
 			const current = viaReply ? (ready < 0 ? live : live.slice(0, ready)) : ready < 0 ? live : [];
 			if (!current.length) return;
 			const currentBackendQueue = usesBackendQueue(current.flatMap((m) => m.files ?? []));
@@ -3884,11 +3948,6 @@
 				[targetChatId]: (q[targetChatId] ?? []).filter((m) => !queuedMessageIds.has(m.id))
 			}));
 			unsent = queuedMessages;
-			const putBack = () => {
-				const back = unsent;
-				unsent = [];
-				chatRequestQueues.update((q) => ({ ...q, [targetChatId]: [...back, ...(q[targetChatId] ?? [])] }));
-			};
 
 			if (viaReply) {
 				try {
@@ -3896,15 +3955,44 @@
 						unsent.length &&
 						$chatId === targetChatId &&
 						history.currentId === lastMessage.id &&
-						(await sendInterjection(targetChatId, lastMessage.id, unsent[0].prompt, unsent[0].files ?? [], true))
+						(await sendInterjection(
+							targetChatId,
+							lastMessage.id,
+							unsent[0].prompt,
+							unsent[0].files ?? [],
+							true,
+							unsent[0].id
+						))
 					) {
 						unsent = unsent.slice(1);
 					}
 				} catch (error) {
-					// merge review r10 (Sol + Gemini 017): an interjection that could not be sent comes back to the
-					// input box (with the ones behind it, in order) instead of blocking the queue
+					if (error instanceof UncertainSend) {
+						// merge review r11 (Sol): the server may have it: it stays first in the queue and is asked
+						// about again with the same id, never given back as unsent
+						unsent = [{ ...unsent[0], postedTo: lastMessage.id }, ...unsent.slice(1)];
+						putBack();
+						retryQueueLater(targetChatId);
+						return;
+					}
+					// merge review r10 (Sol + Gemini 017): an interjection the server refused comes back to the input
+					// box (with the ones behind it, in order) instead of blocking the queue; r11 (Gemini 018): also the
+					// ready ones queued behind it meanwhile, so none overtakes it
 					toast.error(`${error}`);
-					for (const entry of unsent) keepUnsent(targetChatId, entry.prompt, entry.files ?? []);
+					const behind: any[] = [];
+					for (const m of $chatRequestQueues[targetChatId] ?? []) {
+						if (failedEntry(m)) continue;
+						if (uploadingEntry(m)) break;
+						behind.push(m);
+					}
+					if (behind.length) {
+						const ids = new Set(behind.map((m) => m.id));
+						chatRequestQueues.update((q) => ({
+							...q,
+							[targetChatId]: (q[targetChatId] ?? []).filter((m) => !ids.has(m.id))
+						}));
+					}
+					for (const entry of [...unsent, ...behind]) keepUnsent(targetChatId, entry.prompt, entry.files ?? []);
 					unsent = [];
 					return;
 				}
@@ -5113,12 +5201,11 @@
 		const queueBusy =
 			!bridgeRequest &&
 			!!$chatId &&
-			(($chatRequestQueues[$chatId] ?? []).some((m) => !m.error) || processingQueueChats.has($chatId));
+			(($chatRequestQueues[$chatId] ?? []).some((m) => !failedEntry(m)) || processingQueueChats.has($chatId));
 		if (
 			queueBusy ||
-			($chatRequestQueues[$chatId] ?? []).some((m) =>
-				(m.files ?? []).some((file) => ['uploading', 'error'].includes(file.status))
-			) ||
+			// merge review r11: a failed one stays for the user and holds nothing up
+			($chatRequestQueues[$chatId] ?? []).some((m) => !failedEntry(m) && uploadingEntry(m)) ||
 			(files.length > 0 && files.some((file) => ['uploading', 'error'].includes(file.status)))
 		) {
 			if (bridgeRequest) return { status: 'deferred' };

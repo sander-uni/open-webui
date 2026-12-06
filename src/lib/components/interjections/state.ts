@@ -88,7 +88,8 @@ export const sendInterjection = async (
 	messageId: string,
 	text: string,
 	files: any[],
-	checked = false
+	checked = false,
+	clientId?: string
 ): Promise<boolean> => {
 	if (!chatId || !messageId) return false;
 	if (!checked && !(await acceptsInterjections(chatId, messageId))) return false;
@@ -102,12 +103,14 @@ export const sendInterjection = async (
 	const usable = files.filter(
 		(f) => f && (f.id || f.url || f.path || (f.type === 'text' && inlineText(f) !== undefined))
 	);
-	const id = await addInterjection(localStorage.token, chatId, messageId, text, usable.map(fileRef));
+	const id = await addInterjection(localStorage.token, chatId, messageId, text, usable.map(fileRef), clientId);
 	if (!id) return false;
-	pendingInterjections.update((all) => ({
-		...all,
-		[chatId]: [...(all[chatId] ?? []), { id, chatId, messageId, text, files: usable }]
-	}));
+	pendingInterjections.update((all) =>
+		// merge review r11: a repeated send names one already shown
+		(all[chatId] ?? []).some((p) => p.id === id)
+			? all
+			: { ...all, [chatId]: [...(all[chatId] ?? []), { id, chatId, messageId, text, files: usable }] }
+	);
 	// The reply may have delivered it or ended while the request was on its way (review C7).
 	if (lastHistory[chatId]) trackInterjections(chatId, lastHistory[chatId]);
 	return true;
@@ -224,7 +227,12 @@ const settle = async (chatId: string, messageId: string, local: PendingInterject
 	}
 	// merge review r10 (Gemini 017): one the input box took back meanwhile (Take back) is never shown again
 	const backHere = new Set((get(returnedInterjections)[chatId] ?? []).map((i) => i.id));
-	const still = local.filter((i) => waiting.has(i.id) && !taken.has(i.id) && !backHere.has(i.id));
+	// merge review r11 (Gemini 018): or delivered meanwhile (the history shows it)
+	const doneHere = deliveredIds(lastHistory[chatId]?.messages?.[messageId]);
+	for (const id of doneHere) delivered.add(id);
+	const still = local.filter(
+		(i) => waiting.has(i.id) && !taken.has(i.id) && !backHere.has(i.id) && !doneHere.has(i.id)
+	);
 	const stillIds = new Set(still.map((i) => i.id));
 	const localIds = new Set(local.map((i) => i.id));
 	const key = `${chatId}:${messageId}`;
@@ -333,15 +341,18 @@ export const syncInterjections = async (chatId: string, history: any) => {
 	const local = get(pendingInterjections)[chatId] ?? [];
 	const gone = local.filter((i) => !onServer.has(i.id) && !serverReturned.has(i.id));
 	const ownFiles = new Map(local.map((i) => [i.id, i.files]));
+	// merge review r11 (Sol + Gemini 018): one taken back while the server answered is not shown as waiting again
+	const backHere = new Set((get(returnedInterjections)[chatId] ?? []).map((i) => i.id));
 	pendingInterjections.update((all) => {
 		const mine = (all[chatId] ?? []).filter((i) => onServer.has(i.id));
 		const have = new Set(mine.map((i) => i.id));
 		const fresh = (state.pending ?? [])
-			.filter((i) => !have.has(i.id))
+			.filter((i) => !have.has(i.id) && !taken.has(i.id) && !backHere.has(i.id))
 			.flatMap((i) => fromServer(chatId, i.message_id, [i]));
 		return { ...all, [chatId]: [...mine, ...fresh] };
 	});
-	if (state.pending?.length && history) trackInterjections(chatId, history);
+	const latestHistory = lastHistory[chatId] ?? history; // merge review r11: a newer load may have replaced it
+	if (state.pending?.length && latestHistory) trackInterjections(chatId, latestHistory);
 	addReturned(
 		chatId,
 		(state.returned ?? [])

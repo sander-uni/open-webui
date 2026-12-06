@@ -16,7 +16,7 @@ spec.loader.exec_module(ij)
 
 
 def fresh():
-    for store in (ij._runs, ij._returned, ij._known, ij._delivered):
+    for store in (ij._runs, ij._returned, ij._known, ij._delivered, ij._client_ids):
         store.clear()
 
 
@@ -179,3 +179,16 @@ def test_the_record_is_bounded():
     ij.state('c1', 'm0', 'u1')
     assert len(ij._known) <= ij.MAX_KNOWN
     assert ij.state('c1', f'm{ij.MAX_KNOWN + 4}', 'u1')['known'] is True
+
+
+def test_a_repeated_send_gets_the_same_interjection():
+    """merge review r11: the browser lost the answer and sends again with the same id."""
+    fresh()
+    run = ij.start('c1', 'm1', 'u1')
+    first = ij.add('c1', 'm1', 'u1', 'hi', [], 'q-1')
+    assert ij.add('c1', 'm1', 'u1', 'hi', [], 'q-1') == first
+    assert len(run.pending) == 1
+    assert ij.add('c1', 'm1', 'u2', 'hi', [], 'q-1') is None  # another user: not theirs
+    ij.finish(run)  # the reply ended meanwhile: the repeat still names it (the record settles it)
+    assert ij.add('c1', 'm1', 'u1', 'hi', [], 'q-1') == first
+    assert ij.add('c1', 'm1', 'u1', 'new', [], 'q-2') is None  # a new message to an ended reply

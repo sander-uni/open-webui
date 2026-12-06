@@ -181,7 +181,8 @@ export const visibleControls = derived(
 
 export const audioQueue = writable<AudioQueue | null>(null);
 export const chatRequestQueues: Writable<
-	Record<string, { id: string; prompt: string; files: any[]; error?: string }[]>
+	// fork on 0.13.5 (merge review r11): postedTo = the reply a send whose answer was lost went to
+	Record<string, { id: string; prompt: string; files: any[]; error?: string; postedTo?: string }[]>
 > = writable({});
 
 export type ChannelQueuedMessage = {

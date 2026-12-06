@@ -96,6 +96,10 @@ _returned: dict[tuple[str, str], Returned] = {}
 # given (user, ids, time) and the ids that reached the model; the browser trusts it whenever it knows the reply
 _known: dict[tuple[str, str], tuple[str, set, float]] = {}
 _delivered: dict[tuple[str, str], set] = {}
+# fork on 0.13.5 (merge review r11): the browser's id of each message -> its interjection id, per reply (kept with
+# the reply's record), so a repeated send is recognised
+_client_ids: dict[tuple[str, str], dict[str, str]] = {}
+MAX_CLIENT_IDS = 200  # per reply
 _lock = threading.Lock()
 
 
@@ -110,11 +114,13 @@ def _expire(now: float) -> None:
     for key in [k for k, v in _known.items() if now - v[2] > RETURNED_TTL_S and k not in _runs]:
         del _known[key]
         _delivered.pop(key, None)
+        _client_ids.pop(key, None)
     # merge review r8 (Gemini 015): bounded like the returned ones (oldest ended replies first)
     if len(_known) > MAX_KNOWN:
         for key in sorted((k for k in _known if k not in _runs), key=lambda k: _known[k][2])[: len(_known) - MAX_KNOWN]:
             del _known[key]
             _delivered.pop(key, None)
+            _client_ids.pop(key, None)
 
 
 def _touch_known(key: tuple[str, str], now: float) -> None:
@@ -341,10 +347,18 @@ def ack_returned(chat_id: str, message_id: str, user_id: str, ids: list) -> int:
 FULL = 'full'
 
 
-def add(chat_id: str, message_id: str, user_id: str, text: str, files: list) -> Optional[str]:
+def add(
+    chat_id: str, message_id: str, user_id: str, text: str, files: list, client_id: Optional[str] = None
+) -> Optional[str]:
     """Queue a message for the next step. None when this reply takes none (no tools, or done);
-    FULL when MAX_PENDING messages are already waiting (0.3.5, review C10: told apart)."""
+    FULL when MAX_PENDING messages are already waiting (0.3.5, review C10: told apart).
+    merge review r11: a client_id this reply already took returns that interjection's id (a repeated send),
+    also when the reply takes no more messages: the server's record then settles it."""
     with _lock:
+        key = (chat_id, message_id)
+        known = _known.get(key)
+        if client_id and known is not None and known[0] == user_id and client_id in _client_ids.get(key, {}):
+            return _client_ids[key][client_id]
         run = _run_for(chat_id, message_id, user_id)
         if run is None or not run.accepting:
             return None
@@ -356,6 +370,11 @@ def add(chat_id: str, message_id: str, user_id: str, text: str, files: list) -> 
         ids = known[1] if known is not None and known[0] == user_id else set()
         ids.add(item.id)
         _known[(chat_id, message_id)] = (user_id, ids, time.time())
+        if client_id:
+            seen = _client_ids.setdefault(key, {})
+            seen[client_id] = item.id
+            while len(seen) > MAX_CLIENT_IDS:
+                del seen[next(iter(seen))]
         return item.id
 
 

@@ -44,6 +44,32 @@ describe('sending', () => {
 		expect(get(pendingInterjections).c.map((p) => p.id)).toEqual(['i1']);
 	});
 
+	it('a send whose answer is lost says so (uncertain) and a repeat with the same id is shown once', async () => {
+		const { UncertainSend } = await import('$lib/apis/interjections');
+		let lose = true;
+		const fetch = vi.fn(async (_u: string, init?: RequestInit) => {
+			if (init?.method !== 'POST') return json({ accepting: true, pending: [] });
+			if (lose) throw new TypeError('connection reset');
+			return json({ id: 'i9' });
+		});
+		vi.stubGlobal('fetch', fetch);
+		await expect(sendInterjection('c', 'm', 'hi', [], true, 'q-1')).rejects.toBeInstanceOf(UncertainSend);
+		lose = false;
+		expect(await sendInterjection('c', 'm', 'hi', [], true, 'q-1')).toBe(true);
+		expect(await sendInterjection('c', 'm', 'hi', [], true, 'q-1')).toBe(true); // the server named the same one
+		expect(get(pendingInterjections).c.map((p) => p.id)).toEqual(['i9']);
+		const bodies = fetch.mock.calls.map((c) => JSON.parse(String(c[1]?.body)));
+		expect(bodies.every((b) => b.client_id === 'q-1')).toBe(true);
+	});
+
+	it('a server error on post is uncertain; a refusal (4xx) is not', async () => {
+		const { UncertainSend } = await import('$lib/apis/interjections');
+		vi.stubGlobal('fetch', vi.fn(async () => json({ detail: 'down' }, 502)));
+		await expect(sendInterjection('c', 'm', 'hi', [], true)).rejects.toBeInstanceOf(UncertainSend);
+		vi.stubGlobal('fetch', vi.fn(async () => json({ detail: 'too many' }, 429)));
+		await expect(sendInterjection('c', 'm', 'hi', [], true)).rejects.toBe('too many');
+	});
+
 	it('a 409 on post (the reply just finished) falls back', async () => {
 		vi.stubGlobal('fetch', vi.fn(async (_u: string, init?: RequestInit) =>
 			init?.method === 'POST' ? json({ detail: 'x' }, 409) : json({ accepting: true, pending: [] })));

@@ -63,22 +63,41 @@ export const ackReturnedInterjections = async (
 	});
 };
 
-/** Returns the new id, or null when the reply takes no message (no tools, or already finishing). */
+/** fork on 0.13.5 (merge review r11): the server may have taken it (no answer, or a server error): send it
+ * again later with the same client id, never give it back as unsent. */
+export class UncertainSend extends Error {}
+
+/** Returns the new id, or null when the reply takes no message (no tools, or already finishing).
+ * merge review r11: clientId makes a repeated send return the same interjection. */
 export const addInterjection = async (
 	token: string,
 	chatId: string,
 	messageId: string,
 	text: string,
-	files: object[]
+	files: object[],
+	clientId?: string
 ): Promise<string | null> => {
-	const res = await fetch(url(chatId, messageId), {
-		method: 'POST',
-		headers: headers(token),
-		body: JSON.stringify({ text, files })
-	});
+	let res: Response;
+	try {
+		res = await fetch(url(chatId, messageId), {
+			method: 'POST',
+			headers: headers(token),
+			body: JSON.stringify({ text, files, ...(clientId ? { client_id: clientId } : {}) })
+		});
+	} catch (e) {
+		throw new UncertainSend(`${e}`);
+	}
 	if (res.status === 409) return null;
-	if (!res.ok) throw (await res.json().catch(() => ({})))?.detail ?? `HTTP ${res.status}`;
-	return (await res.json()).id;
+	if (res.status >= 500) throw new UncertainSend(`HTTP ${res.status}`);
+	let body: any;
+	try {
+		body = await res.json();
+	} catch (e) {
+		if (res.ok) throw new UncertainSend(`${e}`); // taken, but the answer was lost
+		body = {};
+	}
+	if (!res.ok) throw body?.detail ?? `HTTP ${res.status}`;
+	return body.id;
 };
 
 export const removeInterjection = async (
