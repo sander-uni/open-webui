@@ -346,6 +346,7 @@ def ack_returned(chat_id: str, message_id: str, user_id: str, ids: list) -> int:
 
 FULL = 'full'
 REPEAT_DONE = 'repeat-done'  # merge review r12: a repeated send of one already delivered or taken back
+NOT_TAKEN = '\0not-taken'  # merge review r13: a client id told 'not taken' (sent the normal way by the browser)
 
 
 def add(
@@ -361,6 +362,8 @@ def add(
         known = _known.get(key)
         if client_id and known is not None and known[0] == user_id and client_id in _client_ids.get(key, {}):
             item_id = _client_ids[key][client_id]
+            if item_id == NOT_TAKEN:
+                return None  # merge review r13: told 'not taken' before (that answer may have been lost too)
             run = _run_for(chat_id, message_id, user_id)
             if run is not None and any(i.id == item_id for i in run.in_flight + run.pending):
                 return item_id
@@ -369,6 +372,8 @@ def add(
                 kept.items = [i for i in kept.items if i.id != item_id]
                 if not kept.items:
                     del _returned[key]
+                # merge review r13 (Sol + Gemini 020): every later repeat gets 'not taken' too, never 'done'
+                _client_ids[key][client_id] = NOT_TAKEN
                 return None
             return REPEAT_DONE
         run = _run_for(chat_id, message_id, user_id)

@@ -206,6 +206,8 @@ def test_a_repeat_of_one_that_came_back_is_sent_the_normal_way():
     assert [i['text'] for i in ij.state('c1', 'm1', 'u1')['returned']] == ['hi']
     assert ij.add('c1', 'm1', 'u1', 'hi', [], 'q-1') is None
     assert ij.state('c1', 'm1', 'u1')['returned'] == []
+    # merge review r13: that answer was lost too: the next repeat must still say 'not taken', never 'done'
+    assert ij.add('c1', 'm1', 'u1', 'hi', [], 'q-1') is None
 
 
 def test_a_repeat_of_one_taken_back_is_done():
