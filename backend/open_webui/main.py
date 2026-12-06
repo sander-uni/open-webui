@@ -1822,6 +1822,8 @@ async def chat_completion(
                 return await process_chat_response(response, ctx)
             except asyncio.CancelledError:
                 log.info('Chat processing was cancelled')
+                # fork on 0.13.5 (merge review r3): give waiting messages back before the browser hears of it
+                interjections.finish(early_interjection_run)
                 try:
 
                     async def emit_cancel_event():
@@ -1848,6 +1850,7 @@ async def chat_completion(
                     raise
             finally:
                 if error_detail is not None:
+                    interjections.finish(early_interjection_run)  # fork on 0.13.5: before the error event
                     log.error('Error processing chat payload: %s', error_detail)
                     if metadata.get('chat_id') and metadata.get('message_id'):
                         if is_saved_chat_id(metadata['chat_id']):

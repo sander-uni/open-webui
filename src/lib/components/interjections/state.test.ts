@@ -155,3 +155,37 @@ describe('0.3.5', () => {
 		expect(reads).toBe(1000);
 	});
 });
+
+describe('0.13.5 merge review', () => {
+	const item = (id: string) => ({ id, chatId: 'c', messageId: 'm', text: `t-${id}`, files: [] });
+
+	it('a reply missing from a history that is still loading has not ended', () => {
+		vi.stubGlobal('fetch', vi.fn(async () => json({ accepting: true, pending: [] })));
+		pendingInterjections.set({ c: [item('a')] });
+		trackInterjections('c', { messages: {} });
+		expect(get(pendingInterjections).c.map((p) => p.id)).toEqual(['a']);
+		expect(get(returnedInterjections).c ?? []).toEqual([]);
+	});
+
+	it('what the server still holds for the next step stays pending, the rest comes back', async () => {
+		vi.stubGlobal('fetch', vi.fn(async () =>
+			json({ accepting: true, pending: [{ id: 'a', text: 't-a', files: [] }], returned: [] })));
+		pendingInterjections.set({ c: [item('a'), item('b')] });
+		trackInterjections('c', { messages: { m: { done: true, output: [] } } });
+		await vi.waitFor(() => expect(get(returnedInterjections).c?.length).toBe(1));
+		expect(get(returnedInterjections).c.map((p) => p.id)).toEqual(['b']);
+		expect(get(pendingInterjections).c.map((p) => p.id)).toEqual(['a']);
+	});
+
+	it('web-page and temporary-chat text attachments carry their text', async () => {
+		const fetch = vi.fn(async (_url: string, init?: RequestInit) =>
+			init?.method === 'POST' ? json({ id: 'i9' }) : json({ accepting: true, pending: [] })
+		);
+		vi.stubGlobal('fetch', fetch);
+		const web = { type: 'text', url: 'https://example.com', name: 'page', file: { data: { content: 'PAGE' } } };
+		const temp = { type: 'text', name: 'notes.txt', content: 'NOTES' };
+		expect(await sendInterjection('c', 'm', 'see', [web, temp], true)).toBe(true);
+		const body = JSON.parse(String(fetch.mock.calls[0][1]?.body));
+		expect(body.files.map((f: any) => f.content)).toEqual(['PAGE', 'NOTES']);
+	});
+});

@@ -3833,10 +3833,18 @@
 			) {
 				while (
 					unsent.length &&
+					$chatId === targetChatId &&
 					(await sendInterjection(targetChatId, lastMessage.id, unsent[0].prompt, unsent[0].files ?? [], true))
 				) {
 					unsent = unsent.slice(1);
 				}
+			}
+			// merge review r3: another chat opened meanwhile: the rest wait in their own chat's queue
+			if (unsent.length && $chatId !== targetChatId) {
+				const back = unsent;
+				unsent = [];
+				chatRequestQueues.update((q) => ({ ...q, [targetChatId]: [...back, ...(q[targetChatId] ?? [])] }));
+				return;
 			}
 			if (unsent.length) {
 				await submitPrompt(
@@ -4993,11 +5001,13 @@
 				const draftText = userPrompt ?? '';
 				const draftFiles = files;
 				const moved = () => $chatId !== sentChat || history !== sentHistory;
-				if (await acceptsInterjections(sentChat, running.id)) {
-					if (moved()) {
-						keepUnsent(sentChat, draftText, draftFiles);
-						return { status: 'rejected' };
-					}
+				const accepting = await acceptsInterjections(sentChat, running.id);
+				// merge review r3: whatever the answer, a chat opened meanwhile is left alone
+				if (moved()) {
+					keepUnsent(sentChat, draftText, draftFiles);
+					return { status: 'rejected' };
+				}
+				if (accepting) {
 					// fork 0.3.5 (review C8): take this draft out of the composer now, so typing or
 					// attaching during the upload wait / request is never erased afterwards.
 					messageInput?.setText('');

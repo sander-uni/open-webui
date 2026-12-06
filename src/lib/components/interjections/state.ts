@@ -165,13 +165,24 @@ const fromServer = (chatId: string, messageId: string, items: InterjectionItem[]
  * has messages from before a reload); the browser's own copy covers a server that lost it. */
 const settle = async (chatId: string, messageId: string, local: PendingInterjection[]) => {
 	let returned: PendingInterjection[] = [];
+	let waiting = new Set<string>();
 	try {
 		const state = await getInterjectionState(localStorage.token, chatId, messageId);
 		returned = fromServer(chatId, messageId, state.returned, 'not_delivered');
+		// merge review r3: what the server still holds for its next step stays pending
+		if (state.accepting) waiting = new Set((state.pending ?? []).map((i) => i.id));
 	} catch {
 		/* the server can't say: the browser's copy below */
 	}
-	const have = new Set(returned.map((i) => i.id));
+	const still = local.filter((i) => waiting.has(i.id));
+	if (still.length) {
+		pendingInterjections.update((all) => {
+			const have = new Set((all[chatId] ?? []).map((i) => i.id));
+			const fresh = still.filter((i) => !have.has(i.id));
+			return fresh.length ? { ...all, [chatId]: [...(all[chatId] ?? []), ...fresh] } : all;
+		});
+	}
+	const have = new Set([...returned.map((i) => i.id), ...waiting]);
 	addReturned(chatId, [
 		...returned,
 		...local.filter((i) => !have.has(i.id)).map((i) => ({ ...i, reason: 'not_delivered' as const }))
@@ -190,7 +201,8 @@ export const trackInterjections = (chatId: string, history: any) => {
 		const message = history.messages[item.messageId];
 		if (!delivered.has(item.messageId)) delivered.set(item.messageId, deliveredIds(message));
 		if (delivered.get(item.messageId)!.has(item.id)) continue;
-		if (!message || message.done === true) {
+		// merge review r3: a reply not in the history (still loading) has not ended
+		if (message && message.done === true) {
 			ended.set(item.messageId, [...(ended.get(item.messageId) ?? []), item]);
 		} else keep.push(item);
 	}
