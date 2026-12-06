@@ -227,18 +227,19 @@ const settle = async (chatId: string, messageId: string, local: PendingInterject
 			return fresh.length ? { ...all, [chatId]: [...(all[chatId] ?? []), ...fresh] } : all;
 		});
 		// merge review (Gemini 013): the browser saw the reply end before the server closed its run (Stop,
-		// errors): ask again a little later instead of showing them waiting for ever
+		// errors), or the server could not answer: ask again a little later instead of showing them waiting
+		// for ever. merge review r8 (Sol r9 + Gemini 016): for as long as they wait (backoff up to 30 s), and
+		// straight to the server's record (not only once the browser saw the reply end)
 		const tries = settleRetries.get(key) ?? 0;
-		if (tries < 6 && !settleTimers.has(key)) {
+		if (!settleTimers.has(key)) {
 			// merge review r7: one timer per reply, so the backoff really waits
 			settleRetries.set(key, tries + 1);
 			settleTimers.set(
 				key,
 				setTimeout(() => {
 					settleTimers.delete(key);
-					const latest = lastHistory[chatId];
-					if (latest) trackInterjections(chatId, latest);
-				}, 1000 * 2 ** tries)
+					resettle(chatId, messageId);
+				}, Math.min(30_000, 1000 * 2 ** tries))
 			);
 		}
 	} else settleRetries.delete(key);
@@ -253,6 +254,22 @@ const settle = async (chatId: string, messageId: string, local: PendingInterject
 			reason: 'not_delivered' as const
 		}))
 	]);
+};
+
+/** merge review r9: ask the server again about the ones of one reply still shown as waiting. */
+const resettle = (chatId: string, messageId: string) => {
+	const shown = (get(pendingInterjections)[chatId] ?? []).filter((i) => i.messageId === messageId);
+	if (!shown.length) return settleRetries.delete(`${chatId}:${messageId}`);
+	const done = deliveredIds(lastHistory[chatId]?.messages?.[messageId]);
+	pendingInterjections.update((all) => ({
+		...all,
+		[chatId]: (all[chatId] ?? []).filter((i) => i.messageId !== messageId)
+	}));
+	settle(
+		chatId,
+		messageId,
+		shown.filter((i) => !done.has(i.id))
+	);
 };
 
 /** Called whenever the chat history changes: settle what was delivered or came back. */
@@ -284,6 +301,7 @@ export const trackInterjections = (chatId: string, history: any) => {
  */
 export const syncInterjections = async (chatId: string, history: any) => {
 	if (!chatId) return;
+	if (history) lastHistory[chatId] = history; // merge review r9 (Gemini 016): retries read the latest
 	// merge review r5: every reply of the chat, not only the one shown (a reload may show another branch)
 	let state;
 	try {
@@ -297,7 +315,11 @@ export const syncInterjections = async (chatId: string, history: any) => {
 	const onServer = new Set((state.pending ?? []).map((i) => i.id));
 	// merge review r8: the browser's waiting ones the server no longer holds are settled by the reply's own
 	// record (delivered, taken back, returned, or unknown to a restarted server), never just dropped
-	const gone = (get(pendingInterjections)[chatId] ?? []).filter((i) => !onServer.has(i.id));
+	// merge review r9 (Gemini 016): ones the server returns come back below (with this browser's own files)
+	const serverReturned = new Set((state.returned ?? []).map((i) => i.id));
+	const local = get(pendingInterjections)[chatId] ?? [];
+	const gone = local.filter((i) => !onServer.has(i.id) && !serverReturned.has(i.id));
+	const ownFiles = new Map(local.map((i) => [i.id, i.files]));
 	pendingInterjections.update((all) => {
 		const mine = (all[chatId] ?? []).filter((i) => onServer.has(i.id));
 		const have = new Set(mine.map((i) => i.id));
@@ -309,7 +331,9 @@ export const syncInterjections = async (chatId: string, history: any) => {
 	if (state.pending?.length && history) trackInterjections(chatId, history);
 	addReturned(
 		chatId,
-		(state.returned ?? []).flatMap((i) => fromServer(chatId, i.message_id, [i], 'not_delivered'))
+		(state.returned ?? [])
+			.flatMap((i) => fromServer(chatId, i.message_id, [i], 'not_delivered'))
+			.map((i) => (ownFiles.has(i.id) ? { ...i, files: ownFiles.get(i.id)! } : i))
 	);
 	const byReply = new Map<string, PendingInterjection[]>();
 	for (const item of gone) byReply.set(item.messageId, [...(byReply.get(item.messageId) ?? []), item]);

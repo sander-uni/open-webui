@@ -299,6 +299,56 @@ describe('0.13.5 merge review', () => {
 		expect(get(pendingInterjections).c ?? []).toEqual([]);
 	});
 
+	it('keeps asking for as long as the server cannot answer (no cut-off after a minute)', async () => {
+		vi.useFakeTimers();
+		let up = false;
+		const fetch = vi.fn(async () => {
+			if (!up) throw new TypeError('network down');
+			return json({ accepting: false, known: false, pending: [], returned: [] });
+		});
+		vi.stubGlobal('fetch', fetch);
+		pendingInterjections.set({ c: [item('a')] });
+		trackInterjections('c', { messages: { m: { done: true, output: [] } } });
+		await vi.advanceTimersByTimeAsync(5 * 60_000); // five minutes down
+		expect(get(pendingInterjections).c.map((p) => p.id)).toEqual(['a']);
+		const calls = fetch.mock.calls.length;
+		expect(calls).toBeGreaterThan(8);
+		up = true;
+		await vi.advanceTimersByTimeAsync(31_000);
+		await vi.waitFor(() => expect(get(returnedInterjections).c?.map((p) => p.id)).toEqual(['a']));
+		vi.useRealTimers();
+	});
+
+	it('a retry from opening a chat settles even while the reply still shows as running', async () => {
+		vi.useFakeTimers();
+		let up = false;
+		vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+			if (String(url).endsWith('/c9')) return json({ pending: [], returned: [] }); // the chat's list
+			if (!up) throw new TypeError('blip');
+			return json({ accepting: false, known: false, pending: [], returned: [] });
+		}));
+		pendingInterjections.set({ c9: [{ ...item('x'), chatId: 'c9' }] });
+		await syncInterjections('c9', { messages: { m: { done: false, output: [] } } });
+		await vi.advanceTimersByTimeAsync(10);
+		expect(get(pendingInterjections).c9.map((p) => p.id)).toEqual(['x']);
+		up = true;
+		await vi.advanceTimersByTimeAsync(1100);
+		await vi.waitFor(() => expect(get(returnedInterjections).c9?.map((p) => p.id)).toEqual(['x']));
+		vi.useRealTimers();
+	});
+
+	it('opening a chat restores a returned one with this browser\'s own attachment records, asking once', async () => {
+		const fetch = vi.fn(async () => json({ pending: [],
+			returned: [{ id: 'r', text: 't-r', message_id: 'm', files: [{ type: 'file', id: 'f1', name: 'a.png' }] }] }));
+		vi.stubGlobal('fetch', fetch);
+		const own = { type: 'file', id: 'f1', name: 'a.png', url: 'f1', status: 'uploaded', file: { meta: { size: 3 } } };
+		pendingInterjections.set({ c10: [{ ...item('r'), chatId: 'c10', files: [own] }] });
+		await syncInterjections('c10', null);
+		await new Promise((r) => setTimeout(r, 20));
+		expect(fetch).toHaveBeenCalledTimes(1); // no second status request for it
+		expect(takeReturned('c10')[0].files[0]).toEqual(own);
+	});
+
 	it('a server that does not know the reply (restarted) still gets the browser copy back', async () => {
 		vi.stubGlobal('fetch', vi.fn(async () => json({ accepting: false, pending: [], returned: [], known: false })));
 		pendingInterjections.set({ c: [item('lost')] });

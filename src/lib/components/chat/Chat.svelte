@@ -1,11 +1,10 @@
 <script lang="ts">
 	import {
 		acceptsInterjections,
-		keepUnsent,
 		sendInterjection,
 		syncInterjections,
 		trackInterjections
-	} from '$lib/components/interjections/state'; // fork 0.3.3 (0.3.5: sync, keepUnsent)
+	} from '$lib/components/interjections/state'; // fork 0.3.3 (0.3.5: sync)
 	import { effortParams } from '$lib/components/model-manager/effort'; // fork 0.4.0
 	import { recordModelUse } from '$lib/components/model-manager/picks'; // fork
 	import { getMachines } from '$lib/apis/machines';
@@ -3686,10 +3685,12 @@
 				if (loading) {
 					if (chatIdProp && !$temporaryChat) updateLastReadAt(chatIdProp);
 
+					// merge review r9 (Gemini 016): also while the reply runs: one that takes interjections gets the
+					// messages that waited here while another chat was open (not waited for: the draft comes first)
 					const lastMessage = history.currentId ? history.messages[history.currentId] : null;
 					if (!lastMessage || lastMessage.role !== 'assistant' || lastMessage.done) {
 						await processNextInQueue(chatIdProp);
-					}
+					} else void processNextInQueue(chatIdProp);
 					if (signal.aborted) return;
 					const restored = await restoreChatInput(
 						sessionStorage.getItem(getChatInputKey(chatIdProp))
@@ -3841,10 +3842,13 @@
 				return;
 			}
 			const currentBackendQueue = usesBackendQueue(current.flatMap((m) => m.files ?? []));
+			// merge review r9: every send during a reply comes through here, also Open WebUI's stop-and-send
+			// when the user turned its queue off
+			const queueOff = !($settings?.enableMessageQueue ?? true);
 			// merge review r8: the reply may have ended during that wait
 			const latest = history.currentId ? history.messages[history.currentId] : null;
 			const runningNow = latest?.role === 'assistant' && !latest.done;
-			if (runningNow && !viaReply && !currentBackendQueue) return;
+			if (runningNow && !viaReply && !currentBackendQueue && !queueOff) return;
 			const boundary = current.findIndex((entry) =>
 				(entry.files ?? []).some((file: any) => file.type === 'filesystem')
 			);
@@ -3876,11 +3880,19 @@
 			// Open WebUI would wait for its end: the rest wait in their own chat's queue, in order
 			const last = history.currentId ? history.messages[history.currentId] : null;
 			const stillRunning = last?.role === 'assistant' && !last.done;
-			if (unsent.length && ($chatId !== targetChatId || (stillRunning && !currentBackendQueue))) {
+			const putBack = () => {
 				const back = unsent;
 				unsent = [];
 				chatRequestQueues.update((q) => ({ ...q, [targetChatId]: [...back, ...(q[targetChatId] ?? [])] }));
-				return;
+			};
+			if (unsent.length && ($chatId !== targetChatId || (stillRunning && !currentBackendQueue && !queueOff))) {
+				return putBack();
+			}
+			if (unsent.length && stillRunning && queueOff && !currentBackendQueue) {
+				// Open WebUI's stop-and-send (its queue turned off)
+				await stopResponse(false);
+				await tick();
+				if ($chatId !== targetChatId) return putBack();
 			}
 			if (unsent.length) {
 				// Open WebUI's own send keeps its split (one at a time in embedded chats, a machine file alone)
@@ -3900,6 +3912,7 @@
 			}
 		} catch (error) {
 			console.error(error);
+			if (unsent.length) toast.error(`${error}`); // merge review r9: a message that could not be sent says so
 			chatRequestQueues.update((q) => ({
 				...q,
 				[targetChatId]: [
@@ -5042,91 +5055,34 @@
 		if (!bridgeRequest && $chatId) {
 			const running = history.currentId ? history.messages[history.currentId] : null;
 			if (running?.role === 'assistant' && !running.done) {
-				// fork on 0.13.5 (merge review r2-r4): this draft leaves the input box before any wait, so
-				// what is typed or attached meanwhile stays there; chat and history are taken too, so a chat
-				// opened meanwhile is never cleared, sent into or given this draft's attachments
+				// fork on 0.13.5 (merge review r2-r4): this draft leaves the input box at once, so what is typed or
+				// attached meanwhile stays there; it belongs to the chat it was sent in
 				const sentChat = $chatId;
 				const draftText = userPrompt ?? '';
 				const draftFiles = files;
 				messageInput?.setText('');
 				prompt = '';
 				files = [];
-				// another chat opened (a reload of this one, e.g. at a pause, is not a move)
-				const moved = () => $chatId !== sentChat;
-				const giveBack = () => {
-					keepUnsent(sentChat, draftText, draftFiles);
-					return { status: 'rejected' as const };
-				};
-				// merge review r7: messages already waiting in this browser's queue go first, in order; the
-				// queue hands them (and this one) to the reply as interjections when it takes them.
-				// merge review r8: also while the chat's lane is busy (a queue drain or an earlier draft still
-				// being sent): one send at a time per chat, so nothing overtakes
-				if (($chatRequestQueues[sentChat] ?? []).length > 0 || processingQueueChats.has(sentChat)) {
-					chatRequestQueues.update((q) => ({
-						...q,
-						[sentChat]: [...(q[sentChat] ?? []), { id: uuidv4(), prompt: draftText, files: draftFiles }]
-					}));
-					void processNextInQueue(sentChat);
-					return { status: 'rejected' };
-				}
-				processingQueueChats.add(sentChat);
-				try {
-					let accepting = false;
-					try {
-						accepting = await acceptsInterjections(sentChat, running.id);
-					} catch {
-						accepting = false;
-					}
-					if (moved()) return giveBack();
-					if (accepting) {
-						try {
-							if (await sendInterjection(sentChat, running.id, draftText, draftFiles, true)) {
-								return { status: 'rejected' };
-							}
-						} catch (e) {
-							toast.error(`${e}`);
-							return giveBack();
-						}
-						if (moved()) return giveBack();
-					}
-					// Not taken by the reply: Open WebUI's own handling for this draft, as upstream does it (its queue
-					// with messages that wait in order, or stop-and-send when the user turned the queue off).
-					const last = history.currentId ? history.messages[history.currentId] : null;
-					const stillRunning = last?.role === 'assistant' && !last.done;
-					const queueOn = $settings?.enableMessageQueue ?? true;
-					const unfinished = draftFiles.some((file) => ['uploading', 'error'].includes(file?.status));
-					// merge review r7: stop-and-send only with finished attachments and nothing waiting before it
-					if (
-						stillRunning &&
-						!queueOn &&
-						!unfinished &&
-						!($chatRequestQueues[sentChat] ?? []).length &&
-						!usesBackendQueue(draftFiles)
-					) {
-						await stopResponse(false);
-						await tick();
-						if (moved()) return giveBack();
-						return (await submitPrompt(draftText, draftFiles)) ?? { status: 'rejected' };
-					}
-					if (
-						($chatRequestQueues[sentChat] ?? []).length > 0 ||
-						unfinished ||
-						(stillRunning && !usesBackendQueue(draftFiles))
-					) {
-						chatRequestQueues.update((q) => ({
-							...q,
-							[sentChat]: [...(q[sentChat] ?? []), { id: uuidv4(), prompt: draftText, files: draftFiles }]
-						}));
-						return { status: 'rejected' };
-					}
-					return (await submitPrompt(draftText, draftFiles)) ?? { status: 'rejected' };
-				} finally {
-					releaseQueue(sentChat);
-				}
+				// merge review r9: every message sent during a reply joins this chat's queue (in order, visible,
+				// waiting there for its uploads); the queue alone sends: to the reply as interjections when it takes
+				// them, else Open WebUI's own way (its backend queue, the reply's end, or stop-and-send)
+				chatRequestQueues.update((q) => ({
+					...q,
+					[sentChat]: [...(q[sentChat] ?? []), { id: uuidv4(), prompt: draftText, files: draftFiles }]
+				}));
+				void processNextInQueue(sentChat);
+				return { status: 'rejected' };
 			}
 		}
 
+		// merge review r9 (Gemini 016): while this chat's queue holds messages or is sending, a new one goes
+		// behind them (the reply may have ended a moment ago); one that failed to send does not hold it up
+		const queueBusy =
+			!bridgeRequest &&
+			!!$chatId &&
+			(($chatRequestQueues[$chatId] ?? []).some((m) => !m.error) || processingQueueChats.has($chatId));
 		if (
+			queueBusy ||
 			($chatRequestQueues[$chatId] ?? []).some((m) =>
 				(m.files ?? []).some((file) => ['uploading', 'error'].includes(file.status))
 			) ||
@@ -5140,6 +5096,7 @@
 			messageInput?.setText('');
 			prompt = '';
 			files = [];
+			if (queueBusy) void processNextInQueue($chatId);
 			return { status: 'rejected' };
 		}
 

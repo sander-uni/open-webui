@@ -1245,7 +1245,7 @@
 			if (!(await uploadMachineFile(fileItem, fileItem.session_id))) {
 				files = files.filter((item) => item?.itemId !== tempItemId);
 			}
-			onUpdate({ file: fileItem });
+			onUpdate({ file: fileItem, chatId: attachChat }); // merge review r9: the chat it was picked in
 			return;
 		}
 
@@ -1297,7 +1297,7 @@
 				toast.error(`${e}`);
 				files = files.filter((item) => item?.itemId !== tempItemId);
 			} finally {
-				onUpdate({ file: fileItem });
+				onUpdate({ file: fileItem, chatId: attachChat }); // merge review r9: the chat it was picked in
 			}
 		} else {
 			// If temporary chat is enabled, we just add the file to the list without uploading it.
@@ -1314,7 +1314,7 @@
 				fileItem.error = $i18n.t('Failed to extract content from the file.');
 				toast.error($i18n.t('Failed to extract content from the file.'));
 				files = files.filter((item) => item?.itemId !== tempItemId);
-				onUpdate({ file: fileItem });
+				onUpdate({ file: fileItem, chatId: attachChat }); // merge review r9: the chat it was picked in
 				return null;
 			} else {
 				console.log('Extracted content from file:', {
@@ -1329,7 +1329,7 @@
 				fileItem.id = uuidv4(); // Temporary ID for the file
 
 				files = files;
-				onUpdate({ file: fileItem });
+				onUpdate({ file: fileItem, chatId: attachChat }); // merge review r9: the chat it was picked in
 			}
 		}
 	};
