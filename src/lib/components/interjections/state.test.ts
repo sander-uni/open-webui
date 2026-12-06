@@ -95,8 +95,9 @@ describe('0.3.5', () => {
 		vi.stubGlobal('fetch', vi.fn(async (u: string, init?: RequestInit) => {
 			calls.push(`${init?.method ?? 'GET'} ${u}`);
 			if (u.endsWith('/returned/ack')) return json({ acknowledged: 1 });
-			return json({ accepting: true, pending: [{ id: 'p1', text: 'wait', files: [] }],
-				returned: [{ id: 'r1', text: 'back', files: [] }] });
+			// merge review r5: one request for the whole chat, items carry their reply's id
+			return json({ pending: [{ id: 'p1', text: 'wait', files: [], message_id: 'm' }],
+				returned: [{ id: 'r1', text: 'back', files: [], message_id: 'm' }] });
 		}));
 		const history = { currentId: 'm', messages: { m: { role: 'assistant', done: false, output: [] } } };
 		await syncInterjections('c2', history);
@@ -191,7 +192,7 @@ describe('0.13.5 merge review', () => {
 
 	it('returned attachments are records the input box can show', async () => {
 		vi.stubGlobal('fetch', vi.fn(async () => json({ accepting: false, pending: [],
-			returned: [{ id: 'r', text: 'x', files: [{ type: 'image', id: 'f1', name: 'a.png', content_type: 'image/png' }] }] })));
+			returned: [{ id: 'r', text: 'x', message_id: 'm', files: [{ type: 'image', id: 'f1', name: 'a.png', content_type: 'image/png' }] }] })));
 		await syncInterjections('c9', { currentId: 'm', messages: { m: { role: 'assistant', done: true, output: [] } } });
 		const [back] = takeReturned('c9');
 		expect(back.files[0]).toMatchObject({ id: 'f1', url: 'f1', status: 'uploaded' });
@@ -205,5 +206,13 @@ describe('0.13.5 merge review', () => {
 		trackInterjections('c', { messages: { m: { done: true, output: [] } } });
 		await vi.waitFor(() => expect(get(returnedInterjections).c?.length).toBe(1));
 		expect(get(returnedInterjections).c[0].files[0]).toEqual(full);
+	});
+
+	it('after a reload, messages of another branch of the chat come back too', async () => {
+		vi.stubGlobal('fetch', vi.fn(async () => json({ pending: [],
+			returned: [{ id: 'old', text: 'from branch A', files: [], message_id: 'replyA' }] })));
+		await syncInterjections('c8', { currentId: 'replyB', messages: { replyB: { role: 'assistant', done: true, output: [] } } });
+		const [back] = takeReturned('c8');
+		expect([back.id, back.messageId, back.serverHeld]).toEqual(['old', 'replyA', true]);
 	});
 });

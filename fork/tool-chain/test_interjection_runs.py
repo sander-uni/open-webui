@@ -70,3 +70,32 @@ def test_stopping_a_paused_reply_gives_messages_back():
     assert state['accepting'] is False
     assert [i['text'] for i in state['returned']] == ['during the pause']
     assert ij.state('c2', 'm9', 'u1')['accepting'] is True  # other chats keep theirs
+
+
+def test_put_back_waits_again_or_comes_back():
+    fresh()
+    run = ij.start('c1', 'm1', 'u1')
+    ij.add('c1', 'm1', 'u1', 'one', [])
+    taken = ij.take(run)
+    ij.add('c1', 'm1', 'u1', 'two', [])
+    ij.put_back('c1', 'm1', 'u1', taken)  # build failed: it waits again, before the newer one
+    assert [i.text for i in run.pending] == ['one', 'two']
+    taken = ij.take(run)
+    ij.finish(run)
+    ij.put_back('c1', 'm1', 'u1', taken)  # the reply ended meanwhile: back to the browser, once
+    ij.put_back('c1', 'm1', 'u1', taken)
+    assert [i['text'] for i in ij.state('c1', 'm1', 'u1')['returned']] == ['one', 'two']
+
+
+def test_chat_state_covers_every_reply_of_the_chat():
+    fresh()
+    a = ij.start('c1', 'replyA', 'u1')
+    ij.add('c1', 'replyA', 'u1', 'for A', [])
+    ij.finish(a)
+    b = ij.start('c1', 'replyB', 'u1')
+    ij.add('c1', 'replyB', 'u1', 'for B', [])
+    ij.start('c2', 'other', 'u1')
+    state = ij.chat_state('c1', 'u1')
+    assert [(i['text'], i['message_id']) for i in state['returned']] == [('for A', 'replyA')]
+    assert [(i['text'], i['message_id']) for i in state['pending']] == [('for B', 'replyB')]
+    assert ij.chat_state('c1', 'someone-else') == {'pending': [], 'returned': []}

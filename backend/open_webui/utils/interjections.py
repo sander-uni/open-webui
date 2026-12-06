@@ -187,6 +187,41 @@ def take_for(chat_id: Optional[str], message_id: Optional[str], user_id: str) ->
     return out
 
 
+def put_back(chat_id: Optional[str], message_id: Optional[str], user_id: str, items: list) -> None:
+    """fork on 0.13.5 (merge review r5): taken messages that could not be delivered (cancel, error while
+    building or saving them) wait again for the next step, or come back to the browser when the reply ended."""
+    if not items or not chat_id or not message_id:
+        return
+    with _lock:
+        run = _run_for(chat_id, message_id, user_id)
+        if run is not None and run.accepting:
+            have = {i.id for i in run.pending}
+            run.pending[:0] = [i for i in items if i.id not in have]
+            return
+        kept = _returned.get((chat_id, message_id))
+        if kept is not None and kept.user_id == user_id:
+            have = {i.id for i in kept.items}
+            kept.items.extend(i for i in items if i.id not in have)
+            kept.at = time.time()
+        else:
+            _returned[(chat_id, message_id)] = Returned(user_id, list(items), time.time())
+
+
+def chat_state(chat_id: str, user_id: str) -> dict:
+    """fork on 0.13.5 (merge review r5): waiting and returned messages of every reply of a chat (a reload
+    may show another branch than the one a message was sent to)."""
+    with _lock:
+        _expire(time.time())
+        pending, returned = [], []
+        for (cid, mid), run in _runs.items():
+            if cid == chat_id and run.user_id == user_id:
+                pending.extend({**_item(i), 'message_id': mid} for i in run.pending)
+        for (cid, mid), kept in _returned.items():
+            if cid == chat_id and kept.user_id == user_id:
+                returned.extend({**_item(i), 'message_id': mid} for i in kept.items)
+        return {'pending': pending, 'returned': returned}
+
+
 def end_paused(chat_id: str, user_id: str) -> None:
     """fork on 0.13.5: the user stopped a reply paused for an approval or a question; what waits goes
     back to the browser."""

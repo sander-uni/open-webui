@@ -3323,6 +3323,15 @@ async def attach_waiting_interjections(request, metadata, user, chat_id, message
     waiting = interjections.take_for(chat_id, message_id, user.id)
     if not waiting:
         return
+    try:
+        await _attach_block(request, metadata, user, chat_id, message_id, output, target, waiting)
+    except BaseException:
+        # merge review r5: not saved into the reply: they wait again (or come back to the browser)
+        interjections.put_back(chat_id, message_id, user.id, waiting)
+        raise
+
+
+async def _attach_block(request, metadata, user, chat_id, message_id, output, target, waiting) -> None:
     block = await interjections.build(request, waiting, metadata, user)
     parts = [
         {'type': 'input_text', 'text': '\n\n' + block['text'], 'interjection': True},
@@ -3474,16 +3483,6 @@ async def resume_tool_calls(request, form_data, user, model, metadata, message) 
                 **({'files': display_files} if display_files else {}),
                 **({'embeds': embeds} if embeds else {}),
             }
-            # fork on 0.13.5 (merge review r1): messages sent during the approval pause go with this result,
-            # so the resumed model request reads them (as a message sent while tools run does)
-            waiting = interjections.take_for(chat_id, message_id, user.id)
-            if waiting:
-                block = await interjections.build(request, waiting, metadata, user)
-                output_parts.append({'type': 'input_text', 'text': '\n\n' + block['text'], 'interjection': True})
-                output_parts.extend(
-                    {'type': 'input_image', 'image_url': url, 'interjection': True} for url in block['images']
-                )
-                result_item['interjections'] = block['display']
             output = await complete_tool_call(chat_id, message_id, item, result_item)
         except ToolApprovalRequired:
             async with Chats.edit_message_output(chat_id, message_id) as saved:
@@ -6134,7 +6133,13 @@ async def streaming_chat_response_handler(response, ctx):
                     held_results = {}
                     held = interjections.take(interjection_run) if response_tool_calls else []
                     if held:
-                        block = await interjections.build(request, held, metadata, user)
+                        try:
+                            block = await interjections.build(request, held, metadata, user)
+                        except BaseException:  # merge review r5: not delivered: they wait again
+                            interjections.put_back(
+                                interjection_run.chat_id, interjection_run.message_id, interjection_run.user_id, held
+                            )
+                            raise
                         for n, tc in enumerate(response_tool_calls):
                             last = n == len(response_tool_calls) - 1
                             held_results[tc.get('id', '')] = {
@@ -6280,7 +6285,13 @@ async def streaming_chat_response_handler(response, ctx):
                     if not held_results and results:
                         late = interjections.take(interjection_run)
                         if late:
-                            results[-1]['interjection'] = await interjections.build(request, late, metadata, user)
+                            try:
+                                results[-1]['interjection'] = await interjections.build(request, late, metadata, user)
+                            except BaseException:  # merge review r5: not delivered: they wait again
+                                interjections.put_back(
+                                    interjection_run.chat_id, interjection_run.message_id, interjection_run.user_id, late
+                                )
+                                raise
 
                     result_status_by_call_id = {}
                     for result in results:

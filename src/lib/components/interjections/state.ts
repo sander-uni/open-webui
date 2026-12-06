@@ -10,6 +10,7 @@ import { get, writable } from 'svelte/store';
 import {
 	ackReturnedInterjections,
 	addInterjection,
+	getChatInterjectionState,
 	getInterjectionState,
 	removeInterjection,
 	type InterjectionItem
@@ -225,24 +226,28 @@ export const trackInterjections = (chatId: string, history: any) => {
  * fork on 0.13.5 (merge review): called by loadChat on every open, not once per session.
  */
 export const syncInterjections = async (chatId: string, history: any) => {
-	const messageId = history?.currentId;
-	const message = messageId ? history?.messages?.[messageId] : null;
-	if (!chatId || !message || message.role !== 'assistant') return;
+	if (!chatId) return;
+	// merge review r5: every reply of the chat, not only the one shown (a reload may show another branch)
 	let state;
 	try {
-		state = await getInterjectionState(localStorage.token, chatId, messageId);
+		state = await getChatInterjectionState(localStorage.token, chatId);
 	} catch {
 		return;
 	}
 	if (state.pending?.length) {
 		pendingInterjections.update((all) => {
 			const have = new Set((all[chatId] ?? []).map((i) => i.id));
-			const fresh = fromServer(chatId, messageId, state.pending).filter((i) => !have.has(i.id));
+			const fresh = state.pending
+				.filter((i) => !have.has(i.id))
+				.flatMap((i) => fromServer(chatId, i.message_id, [i]));
 			return fresh.length ? { ...all, [chatId]: [...(all[chatId] ?? []), ...fresh] } : all;
 		});
-		trackInterjections(chatId, history);
+		if (history) trackInterjections(chatId, history);
 	}
-	addReturned(chatId, fromServer(chatId, messageId, state.returned, 'not_delivered'));
+	addReturned(
+		chatId,
+		(state.returned ?? []).flatMap((i) => fromServer(chatId, i.message_id, [i], 'not_delivered'))
+	);
 };
 
 /** The input box takes them; the server forgets the ones it kept. */

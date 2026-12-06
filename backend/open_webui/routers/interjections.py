@@ -19,6 +19,12 @@ class InterjectionForm(BaseModel):
     files: list[dict] = Field(default_factory=list, max_length=20)
 
 
+@router.get('/{chat_id}')
+async def get_chat_state(chat_id: str, user=Depends(get_verified_user)):
+    """fork on 0.13.5 (merge review r5): this user's waiting and returned messages of every reply of the chat."""
+    return interjections.chat_state(chat_id, user.id)
+
+
 @router.get('/{chat_id}/{message_id}')
 async def get_state(chat_id: str, message_id: str, user=Depends(get_verified_user)):
     return interjections.state(chat_id, message_id, user.id)

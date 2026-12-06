@@ -50,3 +50,21 @@ def test_waiting_messages_go_with_the_newest_tool_result(monkeypatch):
         assert last['interjections'][0]['id']
         assert 'interjections' not in items[1]
     assert interjections.take_for('chat-1', 'reply-1', 'u1') == []  # delivered once
+
+
+def test_a_failed_delivery_gives_the_messages_back(monkeypatch):
+    interjections._runs.clear()
+    run = interjections.start('chat-1', 'reply-1', 'u1')
+    interjections.pause(run)
+    interjections.add('chat-1', 'reply-1', 'u1', 'keep me', [])
+    output = [{'type': 'function_call_output', 'id': 'o1', 'call_id': 'a', 'output': []}]
+
+    async def build(request, items, metadata, user):
+        raise asyncio.CancelledError()  # the user stopped the resumed reply while attachments loaded
+
+    monkeypatch.setattr(interjections, 'build', build)
+    monkeypatch.setattr(middleware, 'is_saved_chat_id', lambda chat_id: True)
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(middleware.attach_waiting_interjections(None, {}, User(), 'chat-1', 'reply-1', output))
+    assert [i.text for i in interjections.take_for('chat-1', 'reply-1', 'u1')] == ['keep me']
+    assert 'interjections' not in output[0]

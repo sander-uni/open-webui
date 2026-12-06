@@ -32,6 +32,19 @@ export const getInterjectionState = async (
 	return (await res.json()) as InterjectionState;
 };
 
+/** fork on 0.13.5 (merge review r5): waiting and returned messages of every reply of a chat. */
+export type ChatInterjectionItem = InterjectionItem & { message_id: string };
+export const getChatInterjectionState = async (
+	token: string,
+	chatId: string
+): Promise<{ pending: ChatInterjectionItem[]; returned: ChatInterjectionItem[] }> => {
+	const res = await fetch(`${WEBUI_API_BASE_URL}/interjections/${encodeURIComponent(chatId)}`, {
+		headers: headers(token)
+	});
+	if (!res.ok) throw `HTTP ${res.status}`;
+	return await res.json();
+};
+
 /** 0.3.5: these returned messages are back in the input box; the server forgets them. */
 export const ackReturnedInterjections = async (
 	token: string,
