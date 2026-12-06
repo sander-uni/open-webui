@@ -5438,7 +5438,7 @@
 				params: {
 					...$settings?.params,
 					...Object.fromEntries(Object.entries(params).filter(([, value]) => value !== null)),
-					...effortParams(model, $models, $settings), // fork 0.4.0: the effort picker's level
+					...effortParams(model, $models ?? [], $settings), // fork 0.4.0: the effort picker's level
 					model_controls: $settings?.params?.model_controls ?? {},
 					stop: getStopTokens()
 				},

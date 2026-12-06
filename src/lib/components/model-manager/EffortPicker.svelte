@@ -30,7 +30,7 @@
 	let presetSeen = 0;
 
 	$: model = selectedModels.length === 1 ? ($models ?? []).find((m) => m?.id === selectedModels[0]) : null;
-	$: meta = model ? effortMeta(model, $models) : null;
+	$: meta = model ? effortMeta(model, $models ?? []) : null;
 	$: picked = model && meta ? pickedEffort(model.id, meta, $settings) : null;
 	$: if (model?.info?.base_model_id && !(model.id in presetEffort)) readPreset(model.id);
 	// `seen` makes this run again once a workspace model's own setting has arrived

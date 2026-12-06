@@ -294,12 +294,7 @@
 
 	const refreshModels = async () =>
 		owuiModels.set(
-			await getModels(
-				localStorage.token,
-				(get(config)?.features?.enable_direct_connections && (get(settings)?.directConnections ?? null)) || null,
-				false,
-				true
-			)
+			await getModels(localStorage.token, false, true) // 0.13.5: direct connections moved to Tether
 		);
 
 	// Open WebUI only stores settings for ids without whitespace (ModelForm id pattern). For any
@@ -326,7 +321,7 @@
 		}
 		if (!result?.exists) {
 			// A base model with no saved settings yet: the same record the eye toggle creates.
-			const listed = get(owuiModels).find((m: any) => m.id === id);
+			const listed = (get(owuiModels) ?? []).find((m: any) => m.id === id);
 			await createNewModel(localStorage.token, {
 				id,
 				name: listed?.name ?? id,
@@ -585,7 +580,7 @@
 			{#each models as model (model.ref)}
 				{@const view = status.ux?.models?.[model.id]}
 				{@const canPrepare = !!view?.can_load || (view?.can_replace_pin ?? (!!view?.blocked && status.phase === 'ready'))}
-				{@const versions = versionsOf(model, $owuiModels)}
+				{@const versions = versionsOf(model, $owuiModels ?? [])}
 				{@const shown = versions.filter((v) => !v.hidden).length}
 				<div class="space-y-1 rounded-xl border border-gray-100/70 bg-gray-50/50 px-3 py-2.5 dark:border-white/[0.05] dark:bg-white/[0.02]">
 					<p class="font-medium break-all">{model.id}</p>

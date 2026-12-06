@@ -18,7 +18,7 @@
 	let seq = 0;
 
 	$: model = selectedModels.length === 1 ? ($models ?? []).find((m) => m?.id === selectedModels[0]) : null;
-	$: codexId = model && effortMeta(model, $models)?.provider === 'codex' ? baseIdOf(model) : '';
+	$: codexId = model && effortMeta(model, $models ?? [])?.provider === 'codex' ? baseIdOf(model) : '';
 
 	const poll = async () => {
 		if (timer) clearTimeout(timer);

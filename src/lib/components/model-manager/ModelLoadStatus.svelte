@@ -16,7 +16,7 @@
 	export let modelId = '';
 	export let inline = false;
 	let acting = false;
-	$: model = $models.find((m) => m.id === modelId) ?? { id: modelId };
+	$: model = ($models ?? []).find((m) => m.id === modelId) ?? { id: modelId };
 	$: state = $managerState;
 	$: id = managedId(model, state);
 	// While the service can't be reached, only models it managed before get the notice.

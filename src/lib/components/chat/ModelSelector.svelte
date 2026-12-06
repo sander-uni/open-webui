@@ -67,9 +67,9 @@
 	$: if ($modelSelectRequest && $modelSelectRequest.at > selectRequestSeen && !disabled) {
 		const wanted = $modelSelectRequest.id;
 		const match =
-			$models.find((m) => m.id === wanted) ??
-			$models.find((m) => managedId(m, $managerState) === wanted && !m?.info?.base_model_id) ??
-			$models.find((m) => managedId(m, $managerState) === wanted);
+			($models ?? []).find((m) => m.id === wanted) ??
+			($models ?? []).find((m) => managedId(m, $managerState) === wanted && !m?.info?.base_model_id) ??
+			($models ?? []).find((m) => managedId(m, $managerState) === wanted);
 		if (match) {
 			selectRequestSeen = $modelSelectRequest.at;
 			selectedModels = [match.id];

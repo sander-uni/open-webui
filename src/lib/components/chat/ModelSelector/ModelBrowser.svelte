@@ -29,6 +29,7 @@
 		toggleFavorite
 	} from '$lib/components/model-manager/picks';
 	import ModelItem from './ModelItem.svelte';
+	import type { CommentsRequest } from '$lib/components/comments/CommentsPanel.svelte';
 
 	const i18n: any = getContext('i18n');
 
@@ -44,6 +45,7 @@
 	export let deleteModelHandler: (model: any) => void = () => {};
 	export let onPick: (item: any) => void = () => {};
 	export let onClose: () => void = () => {};
+	export let onComment: (request: CommentsRequest) => void = () => {}; // 0.13.5: ModelItem's comment button
 
 	const MIN_W = 380;
 	const MIN_H = 320;
@@ -340,6 +342,7 @@
 				{/if}
 				{#each results as item, index (item.value)}
 					<ModelItem
+						{onComment}
 						bind:selectedModelIdx={cursor}
 						{item}
 						{index}
@@ -386,6 +389,7 @@
 						</button>
 					{:else}
 						<ModelItem
+							{onComment}
 							bind:selectedModelIdx={cursor}
 							item={row.item}
 							{index}

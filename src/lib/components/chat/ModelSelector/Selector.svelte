@@ -1085,6 +1085,7 @@
 	{#if browserOpen}
 		<ModelBrowser
 			{items}
+			onComment={(request) => (comments = request)}
 			value={primaryValue}
 			{selectedValues}
 			{compareEnabled}
