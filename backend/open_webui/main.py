@@ -1791,6 +1791,10 @@ async def chat_completion(
                     early_interjection_run = interjections.start(
                         metadata.get('chat_id'), metadata.get('message_id'), user.id
                     )
+                else:
+                    # merge review (Gemini 013): a reply resumed after a pause that takes no messages now
+                    # gives back what waited for it
+                    interjections.end_message(metadata.get('chat_id'), metadata.get('message_id'), user.id)
                 # Titled after routing, on the model the router picked.
                 if is_new_chat and tasks and TASKS.TITLE_GENERATION in tasks and model.get('owned_by') == 'router':
                     title_tasks = {TASKS.TITLE_GENERATION: tasks.pop(TASKS.TITLE_GENERATION)}
@@ -1824,6 +1828,8 @@ async def chat_completion(
                 log.info('Chat processing was cancelled')
                 # fork on 0.13.5 (merge review r3): give waiting messages back before the browser hears of it
                 interjections.finish(early_interjection_run)
+                if early_interjection_run is None:  # a resumed reply cancelled before it took its run over
+                    interjections.end_message(metadata.get('chat_id'), metadata.get('message_id'), user.id)
                 try:
 
                     async def emit_cancel_event():
@@ -1851,6 +1857,8 @@ async def chat_completion(
             finally:
                 if error_detail is not None:
                     interjections.finish(early_interjection_run)  # fork on 0.13.5: before the error event
+                    if early_interjection_run is None:  # a resumed reply that failed before it took its run over
+                        interjections.end_message(metadata.get('chat_id'), metadata.get('message_id'), user.id)
                     log.error('Error processing chat payload: %s', error_detail)
                     if metadata.get('chat_id') and metadata.get('message_id'):
                         if is_saved_chat_id(metadata['chat_id']):
@@ -2357,6 +2365,8 @@ async def stop_tasks_by_chat_id_endpoint(request: Request, chat_id: str, user=De
         chat = await Chats.get_accessible_chat_by_id(chat_id, user, permission='write')
         if chat is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=ERROR_MESSAGES.NOT_FOUND)
+    # fork on 0.13.5 (merge review): no reply of this chat takes messages any more; waiting ones go back first
+    interjections.end_chat(chat_id, user.id)
     if socket_id:
         result = await stop_item_tasks(request.app.state.redis, chat_id)
     else:
@@ -2366,8 +2376,6 @@ async def stop_tasks_by_chat_id_endpoint(request: Request, chat_id: str, user=De
         result = {'status': True, 'message': 'No tasks found.'}
         for task_id in task_ids:
             result = await stop_task(request.app.state.redis, task_id)
-
-    interjections.end_paused(chat_id, user.id)  # fork on 0.13.5: a stopped pause takes no more messages
 
     if not socket_id and str(result.get('message', '')).startswith('No tasks found'):
         messages_map = await Chats.get_messages_map_by_chat_id(chat_id) or {}

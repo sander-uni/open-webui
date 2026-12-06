@@ -245,6 +245,7 @@ describe('tool-chain output window', () => {
 				compactionCount: 0,
 				imageCount: 0,
 				interjectionCount: 0,
+				visualizationCount: 0,
 				mediaCount: 0
 			},
 			hiddenRun: null,
@@ -766,5 +767,14 @@ describe('0.13.5 hidden calls and visualizations (fork, merge review)', () => {
 		expect(window.totalSteps).toBe(6);
 		expect(Object.keys(window.hiddenTotals.toolCounts)).not.toContain('list_available_skills');
 		expect(Object.keys(window.hiddenRun?.toolCounts ?? {})).not.toContain('list_available_skills');
+	});
+
+	it('a chart as the first visible item opens no hidden-run header; paged-out charts are counted', () => {
+		const window = selectOutputWindow([...chain(3), ...viz], 1, { live: false });
+		expect((window.output[0] as any).tool_id).toBe('builtin:render_visualization');
+		expect(window.hiddenRun).toBeNull();
+		const paged = selectOutputWindow([...viz, ...chain(3)], 2, { live: false });
+		expect(paged.hiddenTotals.visualizationCount).toBe(1);
+		expect(Object.keys(paged.hiddenTotals.toolCounts)).not.toContain('render_visualization');
 	});
 });

@@ -2186,9 +2186,9 @@ async def process_chat_payload(request, form_data, user, metadata, model):
                     db_messages.append(assistant_message)
                     output = assistant_message.get('output')
                     output = output if isinstance(output, list) else []
-                    if metadata.get('tool_approval_resume'):
+                    if metadata.get('tool_approval_resume') == 'model' and not pending_tool_calls(output):
                         # fork on 0.13.5 (merge review r2): messages sent during the pause reach the resumed
-                        # request (also after a rejection or an ask_user answer), with the last tool result
+                        # request after a rejection or an ask_user answer (approved calls: after they ran)
                         await attach_waiting_interjections(
                             request, metadata, user, chat_id, assistant_message_id, output
                         )
@@ -3029,6 +3029,16 @@ async def process_chat_payload(request, form_data, user, metadata, model):
     if pending_assistant_message is not None:
         if await resume_tool_calls(request, form_data, user, model, metadata, pending_assistant_message):
             return form_data, metadata, events, True
+        # fork on 0.13.5 (merge review r6): approved calls ran: waiting messages go with their results
+        if isinstance(pending_assistant_message.get('output'), list):
+            await attach_waiting_interjections(
+                request,
+                metadata,
+                user,
+                metadata.get('chat_id'),
+                metadata.get('message_id') or metadata.get('assistant_message_id'),
+                pending_assistant_message['output'],
+            )
         assistant_message = dict(pending_assistant_message)
         if assistant_message.get('model') != model['id'] and isinstance(assistant_message.get('output'), list):
             assistant_message['output'] = strip_reasoning_details(assistant_message['output'])
@@ -3315,9 +3325,22 @@ async def execute_tool_call(form_data, metadata, event_caller, tool_call, histor
 
 
 async def attach_waiting_interjections(request, metadata, user, chat_id, message_id, output: list) -> None:
-    """fork on 0.13.5: the user's messages that waited during a pause go with the newest tool result of
-    the reply (saved too), so the resumed model request reads them."""
-    target = next((item for item in reversed(output) if item.get('type') == 'function_call_output'), None)
+    """fork on 0.13.5: the user's messages that waited during a pause go with the newest visible tool result
+    of the reply (saved too, and shown), so the resumed model request reads them. Called after approved calls
+    ran (their result is the newest), or at once when nothing runs (rejection, ask_user answer)."""
+    hidden = {
+        item.get('call_id') or item.get('id')
+        for item in output
+        if item.get('type') == 'function_call' and item.get('hidden') is True
+    }
+    target = next(
+        (
+            item
+            for item in reversed(output)
+            if item.get('type') == 'function_call_output' and item.get('call_id') not in hidden
+        ),
+        None,
+    )
     if target is None or not is_saved_chat_id(chat_id) or not message_id:
         return
     waiting = interjections.take_for(chat_id, message_id, user.id)
@@ -3345,13 +3368,27 @@ async def _attach_block(request, metadata, user, chat_id, message_id, output, ta
         item['output'] = [*(current or []), *parts]
         item['interjections'] = [*(item.get('interjections') or []), *block['display']]
 
+    def same(item: dict) -> bool:
+        if item.get('type') != 'function_call_output':
+            return False
+        if target.get('id'):
+            return item.get('id') == target.get('id')
+        return bool(target.get('call_id')) and item.get('call_id') == target.get('call_id')
+
+    saved_output = None
     async with Chats.edit_message_output(chat_id, message_id) as saved:
         if saved:
-            for item in saved.get('output') or []:
-                if item.get('type') == 'function_call_output' and item.get('id') == target.get('id'):
+            for item in reversed(saved.get('output') or []):
+                if same(item):
                     add(item)
                     break
+            saved_output = saved.get('output')
     add(target)
+    # merge review (Gemini 013): the browser sees them delivered now, not only once the reply streams
+    if saved_output is not None:
+        event_emitter = await get_event_emitter(metadata)
+        if event_emitter:
+            await event_emitter({'type': 'chat:completion', 'data': {'done': False, 'output': saved_output}})
 
 
 async def resume_tool_calls(request, form_data, user, model, metadata, message) -> bool:
@@ -4728,6 +4765,17 @@ async def streaming_chat_response_handler(response, ctx):
 
             tool_calls = []
             interjection_run = None  # fork 0.3.3
+            taken_interjections: list = []  # fork on 0.13.5: taken for this step, not yet in `output`
+
+            def give_back_taken() -> None:
+                if interjection_run is not None and taken_interjections:
+                    interjections.put_back(
+                        interjection_run.chat_id,
+                        interjection_run.message_id,
+                        interjection_run.user_id,
+                        list(taken_interjections),
+                    )
+                    taken_interjections.clear()
 
             last_assistant_message = None
             try:
@@ -4854,6 +4902,9 @@ async def streaming_chat_response_handler(response, ctx):
                 return error if isinstance(error, (str, dict)) else str(error)
 
             async def emit_message_error(error_content):
+                # fork on 0.13.5 (merge review): no next step: waiting messages go back before the browser hears
+                give_back_taken()
+                interjections.close(interjection_run)
                 if save_to_chat:
                     await Chats.upsert_message_to_chat_by_id_and_message_id(
                         metadata['chat_id'],
@@ -6119,9 +6170,11 @@ async def streaming_chat_response_handler(response, ctx):
                                 form_data,
                                 metadata,
                             )
-                            # fork 0.3.5: waiting messages go to the resumed reply (review C4)
-                            interjections.pause(interjection_run)
                         await event_emitter({'type': 'chat:completion', 'data': {'output': full_output()}})
+                        if is_saved_chat_id(metadata.get('chat_id')) and metadata.get('message_id'):
+                            # fork 0.3.5: waiting messages go to the resumed reply (review C4); on 0.13.5 only once
+                            # the pause is out (a cancel before that ends the run and gives them back)
+                            interjections.pause(interjection_run)
                         return
                     elif ask_user_staged:
                         # Live questions await the socket callback, not the saved-chat resolver.
@@ -6132,14 +6185,10 @@ async def streaming_chat_response_handler(response, ctx):
                     # fork 0.3.3: a message the user sent during this thought holds these calls
                     held_results = {}
                     held = interjections.take(interjection_run) if response_tool_calls else []
+                    # merge review r6: taken messages are given back (cancel, error) until they are in `output`
+                    taken_interjections.extend(held)
                     if held:
-                        try:
-                            block = await interjections.build(request, held, metadata, user)
-                        except BaseException:  # merge review r5: not delivered: they wait again
-                            interjections.put_back(
-                                interjection_run.chat_id, interjection_run.message_id, interjection_run.user_id, held
-                            )
-                            raise
+                        block = await interjections.build(request, held, metadata, user)
                         for n, tc in enumerate(response_tool_calls):
                             last = n == len(response_tool_calls) - 1
                             held_results[tc.get('id', '')] = {
@@ -6166,7 +6215,6 @@ async def streaming_chat_response_handler(response, ctx):
                             form_data,
                             metadata,
                         )
-                        interjections.pause(interjection_run)  # fork 0.3.5: resumed reply delivers them
                         await event_emitter(
                             {
                                 'type': 'chat:completion',
@@ -6175,6 +6223,7 @@ async def streaming_chat_response_handler(response, ctx):
                                 },
                             }
                         )
+                        interjections.pause(interjection_run)  # fork 0.3.5: resumed reply delivers them
                         return
 
                     await emit_output()
@@ -6284,14 +6333,9 @@ async def streaming_chat_response_handler(response, ctx):
                     # fork 0.3.3: a message sent while the tools ran goes with the last result
                     if not held_results and results:
                         late = interjections.take(interjection_run)
+                        taken_interjections.extend(late)
                         if late:
-                            try:
-                                results[-1]['interjection'] = await interjections.build(request, late, metadata, user)
-                            except BaseException:  # merge review r5: not delivered: they wait again
-                                interjections.put_back(
-                                    interjection_run.chat_id, interjection_run.message_id, interjection_run.user_id, late
-                                )
-                                raise
+                            results[-1]['interjection'] = await interjections.build(request, late, metadata, user)
 
                     result_status_by_call_id = {}
                     for result in results:
@@ -6338,6 +6382,7 @@ async def streaming_chat_response_handler(response, ctx):
                             }
                         )
 
+                    taken_interjections.clear()  # merge review r6: delivered: they are in `output` now
                     for item in response_tool_calls:
                         if item['call_id'] in result_status_by_call_id:
                             item['status'] = result_status_by_call_id[item['call_id']]
@@ -6347,8 +6392,8 @@ async def streaming_chat_response_handler(response, ctx):
                         await pause_for_tool_approval(
                             metadata['chat_id'], metadata['message_id'], full_output(), form_data, metadata
                         )
-                        interjections.pause(interjection_run)  # fork on 0.13.5: resumed reply delivers them
                         await event_emitter({'type': 'chat:completion', 'data': {'output': full_output()}})
+                        interjections.pause(interjection_run)  # fork on 0.13.5: resumed reply delivers them
                         return
 
                     await emit_output()
@@ -6851,6 +6896,7 @@ async def streaming_chat_response_handler(response, ctx):
                             item['status'] = 'incomplete'
 
                     # fork on 0.13.5 (merge review): waiting messages are given back before the browser asks
+                    give_back_taken()
                     interjections.finish(interjection_run)
                     await event_emitter({'type': 'chat:tasks:cancel', 'data': {'output': cancelled_output}})
                     if save_to_chat:
@@ -6871,6 +6917,7 @@ async def streaming_chat_response_handler(response, ctx):
                     pass
                 raise  # re-raise CancelledError for proper propagation
             finally:
+                give_back_taken()  # fork on 0.13.5 (merge review r6)
                 interjections.finish(interjection_run)  # fork 0.3.3
 
             if response.background is not None:

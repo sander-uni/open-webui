@@ -222,13 +222,24 @@ def chat_state(chat_id: str, user_id: str) -> dict:
         return {'pending': pending, 'returned': returned}
 
 
-def end_paused(chat_id: str, user_id: str) -> None:
-    """fork on 0.13.5: the user stopped a reply paused for an approval or a question; what waits goes
-    back to the browser."""
+def end_chat(chat_id: str, user_id: str) -> None:
+    """fork on 0.13.5: the user pressed Stop: every reply of the chat (running or paused for an approval or
+    a question) takes no more messages; what waits goes back to the browser before it hears of the stop."""
     with _lock:
         now = time.time()
-        for key in [k for k, r in _runs.items() if k[0] == chat_id and r.user_id == user_id and r.paused]:
+        for key in [k for k, r in _runs.items() if k[0] == chat_id and r.user_id == user_id]:
             _keep_returned(_runs.pop(key), now)
+
+
+def end_message(chat_id: Optional[str], message_id: Optional[str], user_id: str) -> None:
+    """fork on 0.13.5 (merge review): a reply (resumed after a pause) ended or goes on without taking
+    messages: its run ends, paused or not; what waits goes back to the browser."""
+    if not chat_id or not message_id:
+        return
+    with _lock:
+        run = _runs.get((chat_id, message_id))
+        if run is not None and run.user_id == user_id:
+            _keep_returned(_runs.pop((chat_id, message_id)), time.time())
 
 
 def _run_for(chat_id: str, message_id: str, user_id: str) -> Optional[Run]:

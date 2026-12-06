@@ -56,20 +56,36 @@ def test_resumed_reply_takes_what_waited_during_the_pause():
     assert ij.take_for(None, 'm1', 'u1') == []
 
 
-def test_stopping_a_paused_reply_gives_messages_back():
+def test_stop_ends_every_reply_of_the_chat_and_gives_messages_back():
+    fresh()
+    paused = ij.start('c1', 'm1', 'u1')
+    ij.pause(paused)
+    ij.add('c1', 'm1', 'u1', 'during the pause', [])
+    running = ij.start('c1', 'm2', 'u1')
+    ij.add('c1', 'm2', 'u1', 'while it runs', [])
+    other = ij.start('c2', 'm9', 'u1')
+    ij.end_chat('c1', 'other-user')  # someone else's stop changes nothing
+    assert ij.state('c1', 'm1', 'u1')['accepting'] is True
+    ij.end_chat('c1', 'u1')
+    for mid, text in (('m1', 'during the pause'), ('m2', 'while it runs')):
+        state = ij.state('c1', mid, 'u1')
+        assert state['accepting'] is False
+        assert [i['text'] for i in state['returned']] == [text]
+    assert ij.state('c2', 'm9', 'u1')['accepting'] is True  # other chats keep theirs
+    ij.finish(running)  # the cancelled handler's own finish afterwards changes nothing
+    assert [i['text'] for i in ij.state('c1', 'm2', 'u1')['returned']] == ['while it runs']
+
+
+def test_end_message_ends_a_paused_run():
     fresh()
     run = ij.start('c1', 'm1', 'u1')
     ij.pause(run)
-    ij.add('c1', 'm1', 'u1', 'during the pause', [])
-    other = ij.start('c2', 'm9', 'u1')
-    ij.pause(other)
-    ij.end_paused('c1', 'other-user')  # someone else's stop changes nothing
+    ij.add('c1', 'm1', 'u1', 'waiting', [])
+    ij.finish(run)  # a paused run survives finish()
     assert ij.state('c1', 'm1', 'u1')['accepting'] is True
-    ij.end_paused('c1', 'u1')
+    ij.end_message('c1', 'm1', 'u1')
     state = ij.state('c1', 'm1', 'u1')
-    assert state['accepting'] is False
-    assert [i['text'] for i in state['returned']] == ['during the pause']
-    assert ij.state('c2', 'm9', 'u1')['accepting'] is True  # other chats keep theirs
+    assert state['accepting'] is False and [i['text'] for i in state['returned']] == ['waiting']
 
 
 def test_put_back_waits_again_or_comes_back():

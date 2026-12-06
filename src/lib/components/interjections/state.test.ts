@@ -6,6 +6,7 @@ import {
 	syncInterjections,
 	isDirectAttachment,
 	pendingInterjections,
+	resetInterjectionMemory,
 	returnedInterjections,
 	sendInterjection,
 	takeReturned,
@@ -17,6 +18,7 @@ const json = (body: unknown, status = 200) =>
 	new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
 
 beforeEach(() => {
+	resetInterjectionMemory();
 	pendingInterjections.set({});
 	returnedInterjections.set({});
 	(globalThis as any).localStorage = { token: 't' };
@@ -214,5 +216,46 @@ describe('0.13.5 merge review', () => {
 		await syncInterjections('c8', { currentId: 'replyB', messages: { replyB: { role: 'assistant', done: true, output: [] } } });
 		const [back] = takeReturned('c8');
 		expect([back.id, back.messageId, back.serverHeld]).toEqual(['old', 'replyA', true]);
+	});
+
+	it('a message the input box took back is never restored a second time', async () => {
+		vi.stubGlobal('fetch', vi.fn(async (u: string) =>
+			u.endsWith('/returned/ack') ? json({ acknowledged: 1 })
+				: json({ pending: [], returned: [{ id: 'once', text: 't', files: [], message_id: 'm' }] })));
+		await syncInterjections('c7', null);
+		expect(takeReturned('c7').map((i) => i.id)).toEqual(['once']);
+		await syncInterjections('c7', null); // the ack had not landed yet: the server lists it again
+		expect(get(returnedInterjections).c7 ?? []).toEqual([]);
+	});
+
+	it('opening a chat drops waiting messages the server no longer holds (taken back elsewhere)', async () => {
+		vi.stubGlobal('fetch', vi.fn(async () => json({ pending: [{ id: 'keep', text: 'k', files: [], message_id: 'm' }], returned: [] })));
+		pendingInterjections.set({ c6: [{ ...item('gone'), chatId: 'c6' }, { ...item('keep'), chatId: 'c6' }] });
+		await syncInterjections('c6', null);
+		expect(get(pendingInterjections).c6.map((p) => p.id)).toEqual(['keep']);
+	});
+
+	it('a reply the browser saw end while the server still holds its messages is asked again', async () => {
+		vi.useFakeTimers();
+		let holds = true;
+		vi.stubGlobal('fetch', vi.fn(async () => holds
+			? json({ accepting: true, pending: [{ id: 'a', text: 't-a', files: [] }], returned: [] })
+			: json({ accepting: false, pending: [], returned: [{ id: 'a', text: 't-a', files: [] }] })));
+		pendingInterjections.set({ c: [item('a')] });
+		const history = { messages: { m: { done: true, output: [] } } };
+		trackInterjections('c', history);
+		await vi.waitFor(() => expect(get(pendingInterjections).c.map((p) => p.id)).toEqual(['a']));
+		holds = false; // the server closed the run
+		await vi.advanceTimersByTimeAsync(1100);
+		await vi.waitFor(() => expect(get(returnedInterjections).c?.map((p) => p.id)).toEqual(['a']));
+		vi.useRealTimers();
+	});
+
+	it('a returned text attachment comes back with the record a new turn reads', async () => {
+		vi.stubGlobal('fetch', vi.fn(async () => json({ pending: [],
+			returned: [{ id: 'w', text: '', message_id: 'm', files: [{ type: 'text', name: 'page', content: 'PAGE' }] }] })));
+		await syncInterjections('c5', null);
+		const [back] = takeReturned('c5');
+		expect(back.files[0]).toMatchObject({ file: { data: { content: 'PAGE' } }, context: 'full' });
 	});
 });

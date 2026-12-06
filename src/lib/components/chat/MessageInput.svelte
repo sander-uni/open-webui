@@ -175,6 +175,7 @@
 	export let statusHandler: Function = () => {};
 	export let forkHandler: Function = () => {};
 	export let chatId = '';
+	export let restoreReady = true; // fork on 0.13.5: false while the chat's saved draft is being put in
 	export let inputId = 'chat-input';
 	export let messagesContainerId = 'messages-container';
 	export let onTemporaryChange: ((value: boolean) => void) | null = null;
@@ -1165,12 +1166,17 @@
 		// fork 0.3.3: during an agent reply, images and text files go to the model directly
 		// (not to the terminal), as part of the message for its next step.
 		const attachChat = chatId;
+		// merge review (Gemini 013): the running reply decides (also while it waits for an answer to its question)
+		const runningReply = history?.currentId ? history.messages?.[history.currentId] : null;
 		const interjectDirect =
-			isActive &&
+			!!chatId &&
+			runningReply?.role === 'assistant' &&
+			!runningReply.done &&
 			isDirectAttachment(file) &&
 			(await acceptsInterjections(chatId, history?.currentId ?? ''));
 		// merge review r4: another chat opened during the check: the file is not attached to it
-		if (chatId !== attachChat) {
+		// (a new chat receiving its id is not another chat)
+		if (attachChat && chatId !== attachChat) {
 			toast.info($i18n.t('The chat changed before "{{name}}" was attached. Attach it again.', { name: file.name }));
 			return null;
 		}
@@ -2214,6 +2220,7 @@
 						<!-- fork 0.3.3: messages waiting for the agent's next step -->
 						<PendingInterjections
 							{chatId}
+							ready={restoreReady}
 							onRestore={(text, restored) => {
 								if (text) setText(prompt?.trim() ? `${prompt}\n\n${text}` : text);
 								if (restored.length) files = [...files, ...restored];

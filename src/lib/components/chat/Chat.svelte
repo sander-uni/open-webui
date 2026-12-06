@@ -2714,6 +2714,8 @@
 	};
 
 	$: trackInterjections($chatId, history); // fork 0.3.3: delivered, or back to the input
+	// fork on 0.13.5 (merge review): false while loadChat puts the saved draft into the input box
+	let draftApplied = true;
 
 	const onHistoryChange = (history) => {
 		if (history) {
@@ -3469,7 +3471,18 @@
 
 	// The history of a chat shown from the cache, until the server's copy replaces it.
 	let cachedHistory: typeof history | null = null;
+	// fork on 0.13.5 (merge review): returned messages wait until the saved draft is in the input box;
+	// every way out of loading lets them in again
 	const loadChat = async (signal = startChatLoad(), fresh: any = null) => {
+		draftApplied = false;
+		try {
+			return await loadChatContent(signal, fresh);
+		} finally {
+			draftApplied = true;
+		}
+	};
+
+	const loadChatContent = async (signal: AbortSignal, fresh: any = null) => {
 		const switching = chatIdProp && chatIdProp !== $chatId;
 		const activeTaskIds = taskIds;
 		if (switching) {
@@ -3703,6 +3716,7 @@
 				}
 				// fork 0.3.5: what the server kept (also after a reload). fork on 0.13.5 (merge review): read on
 				// every open, after the saved draft is in the input box, so a returned message adds to it
+				draftApplied = true;
 				if (!signal.aborted) syncInterjections($chatId, history);
 				return true;
 			} else {
@@ -3790,47 +3804,45 @@
 
 		const queue = $chatRequestQueues[targetChatId];
 		if (!queue || queue.length === 0 || queue[0].error) return;
-		const lastMessage = history.currentId ? history.messages[history.currentId] : null;
-		if (
-			(lastMessage?.role === 'assistant' &&
-				!lastMessage.done &&
-				!usesBackendQueue(queue.flatMap((m) => m.files ?? []))) ||
-			queue.some((m) =>
-				(m.files ?? []).some((file) => ['uploading', 'error'].includes(file.status))
-			)
-		) {
+		if (queue.some((m) => (m.files ?? []).some((file) => ['uploading', 'error'].includes(file.status)))) {
 			return;
 		}
+		const lastMessage = history.currentId ? history.messages[history.currentId] : null;
+		const running = lastMessage?.role === 'assistant' && !lastMessage.done;
+		const backendQueue = usesBackendQueue(queue.flatMap((m) => m.files ?? []));
 
 		processingQueueChats.add(targetChatId);
-		const boundary = queue.findIndex((entry) =>
-			entry.files.some((file: any) => file.type === 'filesystem')
-		);
-		const queuedMessages =
-			embedded || boundary === 0
-				? queue.slice(0, 1)
-				: boundary < 0
-					? [...queue]
-					: queue.slice(0, boundary);
-		const queuedMessageIds = new Set(queuedMessages.map((m) => m.id));
-		let unsent = queuedMessages; // fork on 0.13.5: not yet handed to the running reply
+		let unsent: typeof queue = [];
 		try {
-			const combinedPrompt = queuedMessages.map((m) => m.prompt).join('\n\n');
-			const combinedFiles = queuedMessages.flatMap((m) => m.files);
+			// fork on 0.13.5 (merge review, Gemini 012 1.2 + 013 7): a running reply that takes interjections
+			// gets the queued messages at its next step (any chat: side and folder tabs, temporary chats);
+			// otherwise Open WebUI's own handling: its backend queue, or wait for the reply's end
+			const viaReply =
+				running &&
+				!!targetChatId &&
+				(await acceptsInterjections(targetChatId, lastMessage.id)) &&
+				$chatId === targetChatId;
+			if (running && !viaReply && !backendQueue) return;
 
+			const current = $chatRequestQueues[targetChatId] ?? [];
+			if (!current.length || current[0].error) return;
+			const boundary = current.findIndex((entry) =>
+				(entry.files ?? []).some((file: any) => file.type === 'filesystem')
+			);
+			const queuedMessages =
+				embedded || boundary === 0
+					? current.slice(0, 1)
+					: boundary < 0
+						? [...current]
+						: current.slice(0, boundary);
+			const queuedMessageIds = new Set(queuedMessages.map((m) => m.id));
 			chatRequestQueues.update((q) => ({
 				...q,
 				[targetChatId]: (q[targetChatId] ?? []).filter((m) => !queuedMessageIds.has(m.id))
 			}));
+			unsent = queuedMessages;
 
-			// fork on 0.13.5 (merge review, Gemini 1.2): a running reply that takes interjections gets the
-			// queued messages at its next step instead of Open WebUI's queue
-			if (
-				!embedded &&
-				lastMessage?.role === 'assistant' &&
-				!lastMessage.done &&
-				(await acceptsInterjections(targetChatId, lastMessage.id))
-			) {
+			if (viaReply) {
 				while (
 					unsent.length &&
 					$chatId === targetChatId &&
@@ -3839,8 +3851,11 @@
 					unsent = unsent.slice(1);
 				}
 			}
-			// merge review r3: another chat opened meanwhile: the rest wait in their own chat's queue
-			if (unsent.length && $chatId !== targetChatId) {
+			// merge review r3: another chat opened meanwhile, or the reply stopped taking messages while
+			// Open WebUI would wait for its end: the rest wait in their own chat's queue, in order
+			const last = history.currentId ? history.messages[history.currentId] : null;
+			const stillRunning = last?.role === 'assistant' && !last.done;
+			if (unsent.length && ($chatId !== targetChatId || (stillRunning && !backendQueue))) {
 				const back = unsent;
 				unsent = [];
 				chatRequestQueues.update((q) => ({ ...q, [targetChatId]: [...back, ...(q[targetChatId] ?? [])] }));
@@ -3848,8 +3863,8 @@
 			}
 			if (unsent.length) {
 				await submitPrompt(
-					unsent.length === queuedMessages.length ? combinedPrompt : unsent.map((m) => m.prompt).join('\n\n'),
-					unsent.length === queuedMessages.length ? combinedFiles : unsent.flatMap((m) => m.files)
+					unsent.map((m) => m.prompt).join('\n\n'),
+					unsent.flatMap((m) => m.files)
 				);
 			}
 		} catch (error) {
@@ -4991,20 +5006,21 @@
 
 		// fork 0.3.3: during an agent reply that offers tools, a message goes to its next step
 		// instead of the queue. A reply without tools takes none: Open WebUI queues it as before.
-		if (!bridgeRequest) {
+		// merge review (Gemini 013): a chat without its id yet takes none: Open WebUI's queue moves it along
+		if (!bridgeRequest && $chatId) {
 			const running = history.currentId ? history.messages[history.currentId] : null;
 			if (running?.role === 'assistant' && !running.done) {
 				// fork on 0.13.5 (merge review r2-r4): this draft leaves the input box before any wait, so
 				// what is typed or attached meanwhile stays there; chat and history are taken too, so a chat
 				// opened meanwhile is never cleared, sent into or given this draft's attachments
 				const sentChat = $chatId;
-				const sentHistory = history;
 				const draftText = userPrompt ?? '';
 				const draftFiles = files;
 				messageInput?.setText('');
 				prompt = '';
 				files = [];
-				const moved = () => $chatId !== sentChat || history !== sentHistory;
+				// another chat opened (a reload of this one, e.g. at a pause, is not a move)
+				const moved = () => $chatId !== sentChat;
 				const giveBack = () => {
 					keepUnsent(sentChat, draftText, draftFiles);
 					return { status: 'rejected' as const };
@@ -5027,10 +5043,18 @@
 					}
 					if (moved()) return giveBack();
 				}
-				// Not taken by the reply: Open WebUI's own queue takes this draft (never stopping the reply).
+				// Not taken by the reply: Open WebUI's own handling for this draft, as upstream does it (its queue
+				// with messages that wait in order, or stop-and-send when the user turned the queue off).
 				const last = history.currentId ? history.messages[history.currentId] : null;
 				const stillRunning = last?.role === 'assistant' && !last.done;
+				const queueOn = $settings?.enableMessageQueue ?? true;
+				if (stillRunning && !queueOn && !usesBackendQueue(draftFiles)) {
+					await stopResponse();
+					await tick();
+					return (await submitPrompt(draftText, draftFiles)) ?? { status: 'rejected' };
+				}
 				if (
+					($chatRequestQueues[sentChat] ?? []).length > 0 ||
 					draftFiles.some((file) => ['uploading', 'error'].includes(file?.status)) ||
 					(stillRunning && !usesBackendQueue(draftFiles))
 				) {
@@ -6696,6 +6720,7 @@
 									class=" pb-2 {dragged ? 'z-0' : 'z-10'}"
 								>
 									<MessageInput
+										restoreReady={draftApplied}
 										{selectedMachineId}
 										machineSelectionEnabled={!machineFixed}
 										disabled={!canUseMachine}
@@ -6834,6 +6859,7 @@
 								{/if}
 								<div id={embedded ? messageInputDropzoneId : undefined} class="pb-2 z-10">
 									<MessageInput
+										restoreReady={draftApplied}
 										{selectedMachineId}
 										machineSelectionEnabled={!machineFixed}
 										disabled={!canUseMachine}

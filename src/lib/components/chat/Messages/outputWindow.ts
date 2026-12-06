@@ -65,6 +65,8 @@ export type HiddenTotals = {
 	imageCount: number;
 	/** fork 0.3.5: the user's messages delivered during the reply, among the hidden steps */
 	interjectionCount: number;
+	/** fork on 0.13.5: charts and diagrams (upstream's render_visualization) among the hidden steps */
+	visualizationCount: number;
 	/** fork: files tools made in the hidden steps; they show again with their step */
 	mediaCount: number;
 };
@@ -342,6 +344,7 @@ export function selectOutputWindow(
 		while (output[end + 1]?.type === 'function_call') end++;
 		for (let call = start; call <= end; call++) {
 			coveredCalls.add(call);
+			if (isHiddenToolCall(output[call])) continue; // fork on 0.13.5: renders nothing, never the first item
 			selected.add(call);
 			const result = results.get(output[call].call_id ?? output[call].id ?? '');
 			if (result !== undefined) selected.add(result);
@@ -375,6 +378,7 @@ export function selectOutputWindow(
 		compactionCount: 0,
 		imageCount: 0,
 		interjectionCount: 0,
+		visualizationCount: 0,
 		mediaCount: 0
 	};
 	for (const index of steps) {
@@ -388,7 +392,7 @@ export function selectOutputWindow(
 		else if (item.type === 'image_generation_call') hiddenTotals.imageCount++;
 		else if (hasNote(item)) hiddenTotals.interjectionCount++;
 		else if (isVisualizationCall(item)) {
-			// fork on 0.13.5: a chart or diagram, not a tool step of the chain
+			hiddenTotals.visualizationCount++; // fork on 0.13.5: a chart or diagram, not a tool step
 		} else if (item.type === 'function_call' || OPENAI_TOOL_NAMES[item.type ?? '']) {
 			const name = toolName(item);
 			hiddenTotals.toolCallCount++;
@@ -403,7 +407,15 @@ export function selectOutputWindow(
 	// group. Their counts and embeds keep the collapsed group header accurate.
 	let hiddenRun: HiddenRunSummary | null = null;
 	let runStart = indexes[0] ?? 0;
-	if (indexes.length && DETAIL_TYPES.has(output[indexes[0]]?.type ?? '')) {
+	// fork on 0.13.5 (merge review): only when the first visible item renders in a detail group
+	const firstShown = output[indexes[0]];
+	if (
+		indexes.length &&
+		DETAIL_TYPES.has(firstShown?.type ?? '') &&
+		!isVisualizationCall(firstShown) &&
+		!isHiddenToolCall(firstShown) &&
+		!isSkippedCall(firstShown)
+	) {
 		const summary = emptySummary();
 		const earliest: Record<string, number> = Object.create(null);
 		const embeds: Array<[number, HiddenEmbed]> = [];

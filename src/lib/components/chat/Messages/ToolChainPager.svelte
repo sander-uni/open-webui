@@ -61,6 +61,12 @@
 				text: plural(hiddenTotals.codeInterpreterCount, '{{COUNT}} analysis', '{{COUNT}} analyses')
 			});
 		}
+		if (hiddenTotals.visualizationCount > 0) {
+			// fork on 0.13.5
+			parts.push({
+				text: plural(hiddenTotals.visualizationCount, '{{COUNT}} chart', '{{COUNT}} charts')
+			});
+		}
 		if (hiddenTotals.interjectionCount > 0) {
 			// fork 0.3.5
 			parts.push({

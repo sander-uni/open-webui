@@ -123,8 +123,23 @@ export const withdrawInterjection = async (item: PendingInterjection) => {
 			[item.chatId]: (all[item.chatId] ?? []).filter((p) => p.id !== item.id)
 		}));
 		addReturned(item.chatId, [{ ...item, reason: 'withdrawn' }]);
+	} else if (lastHistory[item.chatId]) {
+		// merge review (Gemini 013): delivered or the reply ended: settle it from the server's record
+		syncInterjections(item.chatId, lastHistory[item.chatId]);
 	}
 	return removed;
+};
+
+/** merge review (Gemini 013): ids the input box already took back; never restored a second time. */
+const taken = new Set<string>();
+/** Tests only: start from a clean browser (ids are unique in real use). */
+export const resetInterjectionMemory = () => {
+	taken.clear();
+	settleRetries.clear();
+};
+const remember = (id: string) => {
+	taken.add(id);
+	if (taken.size > 1000) taken.delete(taken.values().next().value as string);
 };
 
 /** Put messages back for the input box; each id once. */
@@ -132,7 +147,7 @@ const addReturned = (chatId: string, items: PendingInterjection[]) => {
 	if (!items.length) return;
 	returnedInterjections.update((all) => {
 		const have = new Set((all[chatId] ?? []).map((i) => i.id));
-		const fresh = items.filter((i) => !have.has(i.id));
+		const fresh = items.filter((i) => !have.has(i.id) && !taken.has(i.id));
 		return fresh.length ? { ...all, [chatId]: [...(all[chatId] ?? []), ...fresh] } : all;
 	});
 };
@@ -140,7 +155,7 @@ const addReturned = (chatId: string, items: PendingInterjection[]) => {
 /** A message the browser could not send at all (it stays the user's; review C8). */
 export const keepUnsent = (chatId: string, text: string, files: any[]) =>
 	addReturned(chatId, [
-		{ id: `unsent-${Date.now()}`, chatId, messageId: '', text, files, reason: 'not_sent' }
+		{ id: `unsent-${crypto.randomUUID()}`, chatId, messageId: '', text, files, reason: 'not_sent' }
 	]);
 
 /** Delivered ids of one reply, from its output items. */
@@ -155,7 +170,17 @@ const deliveredIds = (message: any): Set<string> => {
 /** merge review r4: the server keeps only file references; make them records the input box can show
  * (an uploaded file's url is its id, as after an upload). */
 const composerFile = (f: any) =>
-	f?.type === 'filesystem' ? f : { ...f, url: f?.url ?? f?.id ?? '', status: 'uploaded' };
+	f?.type === 'filesystem'
+		? f
+		: {
+				...f,
+				url: f?.url ?? f?.id ?? '',
+				status: 'uploaded',
+				// a web page's or temporary chat's text: the record the input box and a new turn read
+				...(f?.type === 'text' && typeof f?.content === 'string' && !f?.file
+					? { file: { data: { content: f.content }, meta: { name: f.name ?? '' } }, context: f.context ?? 'full' }
+					: {})
+			};
 
 const fromServer = (chatId: string, messageId: string, items: InterjectionItem[] = [], reason?: PendingInterjection['reason']) =>
 	items.map((i) => ({
@@ -166,6 +191,8 @@ const fromServer = (chatId: string, messageId: string, items: InterjectionItem[]
 		files: (i.files ?? []).map(composerFile),
 		...(reason ? { reason, serverHeld: true } : {})
 	}));
+
+const settleRetries = new Map<string, number>();
 
 /** The reply ended: get back what it did not deliver. The server's list is the record (it also
  * has messages from before a reload); the browser's own copy covers a server that lost it. */
@@ -181,13 +208,24 @@ const settle = async (chatId: string, messageId: string, local: PendingInterject
 		/* the server can't say: the browser's copy below */
 	}
 	const still = local.filter((i) => waiting.has(i.id));
+	const key = `${chatId}:${messageId}`;
 	if (still.length) {
 		pendingInterjections.update((all) => {
 			const have = new Set((all[chatId] ?? []).map((i) => i.id));
 			const fresh = still.filter((i) => !have.has(i.id));
 			return fresh.length ? { ...all, [chatId]: [...(all[chatId] ?? []), ...fresh] } : all;
 		});
-	}
+		// merge review (Gemini 013): the browser saw the reply end before the server closed its run (Stop,
+		// errors): ask again a little later instead of showing them waiting for ever
+		const tries = settleRetries.get(key) ?? 0;
+		if (tries < 6) {
+			settleRetries.set(key, tries + 1);
+			setTimeout(() => {
+				const latest = lastHistory[chatId];
+				if (latest) trackInterjections(chatId, latest);
+			}, 1000 * 2 ** tries);
+		}
+	} else settleRetries.delete(key);
 	// merge review r4: the browser's own copy has the complete attachment records
 	const own = new Map(local.map((i) => [i.id, i]));
 	returned = returned.map((i) => (own.has(i.id) ? { ...i, files: own.get(i.id)!.files } : i));
@@ -234,16 +272,18 @@ export const syncInterjections = async (chatId: string, history: any) => {
 	} catch {
 		return;
 	}
-	if (state.pending?.length) {
-		pendingInterjections.update((all) => {
-			const have = new Set((all[chatId] ?? []).map((i) => i.id));
-			const fresh = state.pending
-				.filter((i) => !have.has(i.id))
-				.flatMap((i) => fromServer(chatId, i.message_id, [i]));
-			return fresh.length ? { ...all, [chatId]: [...(all[chatId] ?? []), ...fresh] } : all;
-		});
-		if (history) trackInterjections(chatId, history);
-	}
+	// merge review (Gemini 013): the server's list is the record: waiting messages it no longer holds
+	// (taken back in another tab, delivered, or returned below) are not shown as waiting here
+	const onServer = new Set([...(state.pending ?? []), ...(state.returned ?? [])].map((i) => i.id));
+	pendingInterjections.update((all) => {
+		const mine = (all[chatId] ?? []).filter((i) => onServer.has(i.id));
+		const have = new Set(mine.map((i) => i.id));
+		const fresh = (state.pending ?? [])
+			.filter((i) => !have.has(i.id))
+			.flatMap((i) => fromServer(chatId, i.message_id, [i]));
+		return { ...all, [chatId]: [...mine, ...fresh] };
+	});
+	if (state.pending?.length && history) trackInterjections(chatId, history);
 	addReturned(
 		chatId,
 		(state.returned ?? []).flatMap((i) => fromServer(chatId, i.message_id, [i], 'not_delivered'))
@@ -254,6 +294,7 @@ export const syncInterjections = async (chatId: string, history: any) => {
 export const takeReturned = (chatId: string): PendingInterjection[] => {
 	const items = get(returnedInterjections)[chatId] ?? [];
 	if (!items.length) return items;
+	for (const item of items) remember(item.id);
 	returnedInterjections.update((all) => ({ ...all, [chatId]: [] }));
 	const byMessage = new Map<string, string[]>();
 	for (const item of items) {

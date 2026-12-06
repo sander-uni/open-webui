@@ -12,6 +12,7 @@
 	} from './state';
 
 	export let chatId = '';
+	export let ready = true; // fork on 0.13.5 (merge review): not while the chat's saved draft is put in
 	export let onRestore: (text: string, files: any[]) => void = () => {};
 
 	let notice = '';
@@ -19,6 +20,7 @@
 	$: pending = ($pendingInterjections[chatId] ?? []) as PendingInterjection[];
 
 	const restore = () => {
+		if (!ready) return;
 		const items = takeReturned(chatId);
 		if (!items.length) return;
 		const text = items.map((i) => i.text).filter((t) => t.trim()).join('\n\n');
@@ -38,7 +40,7 @@
 		}
 	};
 	// fork on 0.13.5 (merge review): also when this input box switches to a chat that has some waiting
-	$: if (chatId && ($returnedInterjections[chatId] ?? []).length) queueMicrotask(restore);
+	$: if (ready && chatId && ($returnedInterjections[chatId] ?? []).length) queueMicrotask(restore);
 
 	const withdraw = async (item: PendingInterjection) => {
 		busy = new Set([...busy, item.id]);
