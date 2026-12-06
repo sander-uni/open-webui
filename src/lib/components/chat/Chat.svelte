@@ -1,10 +1,11 @@
 <script lang="ts">
 	import {
 		acceptsInterjections,
+		keepUnsent,
 		sendInterjection,
 		syncInterjections,
 		trackInterjections
-	} from '$lib/components/interjections/state'; // fork 0.3.3 (0.3.5: sync)
+	} from '$lib/components/interjections/state'; // fork 0.3.3 (0.3.5: sync, keepUnsent)
 	import { effortParams } from '$lib/components/model-manager/effort'; // fork 0.4.0
 	import { recordModelUse } from '$lib/components/model-manager/picks'; // fork
 	import { getMachines } from '$lib/apis/machines';
@@ -2495,6 +2496,7 @@
 		}
 
 		const tempItemId = uuidv4();
+		const driveChat = $chatId; // fork on 0.13.5 (merge review r10): the chat it was picked in
 		const fileItem = {
 			type: 'file',
 			file: '',
@@ -2603,6 +2605,9 @@
 					error: e.message || 'Unknown error'
 				})
 			);
+		} finally {
+			// fork on 0.13.5 (merge review r10, Gemini 017): a message sent meanwhile waits in the queue for it
+			onUpdate({ file: fileItem, chatId: driveChat });
 		}
 	};
 
@@ -3685,12 +3690,10 @@
 				if (loading) {
 					if (chatIdProp && !$temporaryChat) updateLastReadAt(chatIdProp);
 
-					// merge review r9 (Gemini 016): also while the reply runs: one that takes interjections gets the
-					// messages that waited here while another chat was open (not waited for: the draft comes first)
 					const lastMessage = history.currentId ? history.messages[history.currentId] : null;
 					if (!lastMessage || lastMessage.role !== 'assistant' || lastMessage.done) {
 						await processNextInQueue(chatIdProp);
-					} else void processNextInQueue(chatIdProp);
+					}
 					if (signal.aborted) return;
 					const restored = await restoreChatInput(
 						sessionStorage.getItem(getChatInputKey(chatIdProp))
@@ -3724,6 +3727,12 @@
 				// every open, after the saved draft is in the input box, so a returned message adds to it
 				if (draftLoads <= 1) draftApplied = true;
 				if (!signal.aborted) syncInterjections($chatId, history);
+				// merge review r9-r10 (Gemini 016/017): a reply still running gets the messages that waited here
+				// while another chat was open, once the draft and settings are in place
+				const shown = history.currentId ? history.messages[history.currentId] : null;
+				if (!signal.aborted && $chatId === chatIdProp && shown?.role === 'assistant' && !shown.done) {
+					void processNextInQueue(chatIdProp);
+				}
 				return true;
 			} else {
 				console.warn('[note-chat] chat response missing chat payload', {
@@ -3811,6 +3820,9 @@
 		if (queueRecheck.delete(targetChatId) && $chatId === targetChatId) void processNextInQueue(targetChatId);
 	};
 
+	const unfinishedEntry = (m: any) =>
+		(m?.files ?? []).some((file: any) => ['uploading', 'error'].includes(file?.status));
+
 	const processNextInQueue = async (targetChatId: string) => {
 		if (processingQueueChats.has(targetChatId)) {
 			queueRecheck.add(targetChatId);
@@ -3818,11 +3830,10 @@
 		}
 		if (targetChatId !== $chatId) return;
 
-		const queue = $chatRequestQueues[targetChatId];
-		if (!queue || queue.length === 0 || queue[0].error) return;
-		if (queue.some((m) => (m.files ?? []).some((file) => ['uploading', 'error'].includes(file.status)))) {
-			return;
-		}
+		// merge review r10: a message that failed to send stays in the queue for the user (edit, send now,
+		// delete); the others go on without it, in order
+		const queue = ($chatRequestQueues[targetChatId] ?? []).filter((m) => !m.error);
+		if (queue.length === 0 || unfinishedEntry(queue[0])) return;
 		const lastMessage = history.currentId ? history.messages[history.currentId] : null;
 		const running = lastMessage?.role === 'assistant' && !lastMessage.done;
 
@@ -3836,11 +3847,18 @@
 				running && !!targetChatId && (await acceptsInterjections(targetChatId, lastMessage.id));
 			// merge review r7: the queue as it is after that wait
 			if ($chatId !== targetChatId) return;
-			const current = $chatRequestQueues[targetChatId] ?? [];
-			if (!current.length || current[0].error) return;
-			if (current.some((m) => (m.files ?? []).some((file) => ['uploading', 'error'].includes(file.status)))) {
+			const live = ($chatRequestQueues[targetChatId] ?? []).filter((m) => !m.error);
+			// merge review r10 (Sol): another reply opened meanwhile (an edit or regenerate): ask again for it
+			const shownNow = history.currentId ? history.messages[history.currentId] : null;
+			if (viaReply && shownNow?.id !== lastMessage.id) {
+				queueRecheck.add(targetChatId);
 				return;
 			}
+			// merge review r10 (Gemini 017): a reply that takes interjections gets the ready ones one by one up to
+			// the first still uploading; Open WebUI's own send waits until all are ready (it joins them)
+			const ready = live.findIndex(unfinishedEntry);
+			const current = viaReply ? (ready < 0 ? live : live.slice(0, ready)) : ready < 0 ? live : [];
+			if (!current.length) return;
 			const currentBackendQueue = usesBackendQueue(current.flatMap((m) => m.files ?? []));
 			// merge review r9: every send during a reply comes through here, also Open WebUI's stop-and-send
 			// when the user turned its queue off
@@ -3866,25 +3884,40 @@
 				[targetChatId]: (q[targetChatId] ?? []).filter((m) => !queuedMessageIds.has(m.id))
 			}));
 			unsent = queuedMessages;
+			const putBack = () => {
+				const back = unsent;
+				unsent = [];
+				chatRequestQueues.update((q) => ({ ...q, [targetChatId]: [...back, ...(q[targetChatId] ?? [])] }));
+			};
 
 			if (viaReply) {
-				while (
-					unsent.length &&
-					$chatId === targetChatId &&
-					(await sendInterjection(targetChatId, lastMessage.id, unsent[0].prompt, unsent[0].files ?? [], true))
-				) {
-					unsent = unsent.slice(1);
+				try {
+					while (
+						unsent.length &&
+						$chatId === targetChatId &&
+						history.currentId === lastMessage.id &&
+						(await sendInterjection(targetChatId, lastMessage.id, unsent[0].prompt, unsent[0].files ?? [], true))
+					) {
+						unsent = unsent.slice(1);
+					}
+				} catch (error) {
+					// merge review r10 (Sol + Gemini 017): an interjection that could not be sent comes back to the
+					// input box (with the ones behind it, in order) instead of blocking the queue
+					toast.error(`${error}`);
+					for (const entry of unsent) keepUnsent(targetChatId, entry.prompt, entry.files ?? []);
+					unsent = [];
+					return;
+				}
+				// merge review r10 (Sol): another reply opened while sending: the rest are offered to that one
+				if (unsent.length && $chatId === targetChatId && history.currentId !== lastMessage.id) {
+					queueRecheck.add(targetChatId);
+					return putBack();
 				}
 			}
 			// merge review r3: another chat opened meanwhile, or the reply stopped taking messages while
 			// Open WebUI would wait for its end: the rest wait in their own chat's queue, in order
 			const last = history.currentId ? history.messages[history.currentId] : null;
 			const stillRunning = last?.role === 'assistant' && !last.done;
-			const putBack = () => {
-				const back = unsent;
-				unsent = [];
-				chatRequestQueues.update((q) => ({ ...q, [targetChatId]: [...back, ...(q[targetChatId] ?? [])] }));
-			};
 			if (unsent.length && ($chatId !== targetChatId || (stillRunning && !currentBackendQueue && !queueOff))) {
 				return putBack();
 			}

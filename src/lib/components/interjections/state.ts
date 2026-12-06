@@ -204,8 +204,11 @@ const settle = async (chatId: string, messageId: string, local: PendingInterject
 	let waiting = new Set<string>();
 	let delivered = new Set<string>();
 	let serverKnows = false;
+	let failed = false;
+	let serverTakes = false;
 	try {
 		const state = await getInterjectionState(localStorage.token, chatId, messageId);
+		serverTakes = !!state.accepting;
 		returned = fromServer(chatId, messageId, state.returned, 'not_delivered');
 		// merge review r3: what the server still holds for its next step stays pending (r8: also a
 		// stopped run's in-flight ones; the server lists nothing as pending once the run is over)
@@ -217,15 +220,23 @@ const settle = async (chatId: string, messageId: string, local: PendingInterject
 		// merge review r8: the server can't say now (it may still deliver them): they stay waiting and
 		// are asked about again; the browser's copy comes back only when the server says it does not know
 		waiting = new Set(local.map((i) => i.id));
+		failed = true;
 	}
-	const still = local.filter((i) => waiting.has(i.id));
+	// merge review r10 (Gemini 017): one the input box took back meanwhile (Take back) is never shown again
+	const backHere = new Set((get(returnedInterjections)[chatId] ?? []).map((i) => i.id));
+	const still = local.filter((i) => waiting.has(i.id) && !taken.has(i.id) && !backHere.has(i.id));
+	const stillIds = new Set(still.map((i) => i.id));
+	const localIds = new Set(local.map((i) => i.id));
 	const key = `${chatId}:${messageId}`;
-	if (still.length) {
-		pendingInterjections.update((all) => {
-			const have = new Set((all[chatId] ?? []).map((i) => i.id));
-			const fresh = still.filter((i) => !have.has(i.id));
-			return fresh.length ? { ...all, [chatId]: [...(all[chatId] ?? []), ...fresh] } : all;
-		});
+	// merge review r10 (Gemini 017): settled in place after the answer (a retry no longer hides them while it asks)
+	pendingInterjections.update((all) => {
+		const kept = (all[chatId] ?? []).filter((i) => !localIds.has(i.id) || stillIds.has(i.id));
+		const have = new Set(kept.map((i) => i.id));
+		return { ...all, [chatId]: [...kept, ...still.filter((i) => !have.has(i.id))] };
+	});
+	const replyRuns = lastHistory[chatId]?.messages?.[messageId]?.done !== true;
+	// merge review r10 (Gemini 017): a reply both sides see running settles when the browser sees it end
+	if (still.length && (failed || !serverTakes || !replyRuns)) {
 		// merge review (Gemini 013): the browser saw the reply end before the server closed its run (Stop,
 		// errors), or the server could not answer: ask again a little later instead of showing them waiting
 		// for ever. merge review r8 (Sol r9 + Gemini 016): for as long as they wait (backoff up to 30 s), and
@@ -242,7 +253,7 @@ const settle = async (chatId: string, messageId: string, local: PendingInterject
 				}, Math.min(30_000, 1000 * 2 ** tries))
 			);
 		}
-	} else settleRetries.delete(key);
+	} else if (!still.length) settleRetries.delete(key);
 	// merge review r4: the browser's own copy has the complete attachment records
 	const own = new Map(local.map((i) => [i.id, i]));
 	returned = returned.map((i) => (own.has(i.id) ? { ...i, files: own.get(i.id)!.files } : i));
@@ -261,10 +272,12 @@ const resettle = (chatId: string, messageId: string) => {
 	const shown = (get(pendingInterjections)[chatId] ?? []).filter((i) => i.messageId === messageId);
 	if (!shown.length) return settleRetries.delete(`${chatId}:${messageId}`);
 	const done = deliveredIds(lastHistory[chatId]?.messages?.[messageId]);
-	pendingInterjections.update((all) => ({
-		...all,
-		[chatId]: (all[chatId] ?? []).filter((i) => i.messageId !== messageId)
-	}));
+	if (done.size) {
+		pendingInterjections.update((all) => ({
+			...all,
+			[chatId]: (all[chatId] ?? []).filter((i) => !done.has(i.id))
+		}));
+	}
 	settle(
 		chatId,
 		messageId,

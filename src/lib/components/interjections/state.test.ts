@@ -349,6 +349,34 @@ describe('0.13.5 merge review', () => {
 		expect(takeReturned('c10')[0].files[0]).toEqual(own);
 	});
 
+	it('a reply both sides see running is not polled (it settles when the browser sees it end)', async () => {
+		vi.useFakeTimers();
+		const fetch = vi.fn(async (url: string) => String(url).endsWith('/c11')
+			? json({ pending: [], returned: [] })
+			: json({ accepting: true, known: true, delivered: [], pending: [{ id: 'y', text: 't-y', files: [] }], returned: [] }));
+		vi.stubGlobal('fetch', fetch);
+		pendingInterjections.set({ c11: [{ ...item('y'), chatId: 'c11' }] });
+		await syncInterjections('c11', { messages: { m: { done: false, output: [] } } }); // its list was older
+		await vi.advanceTimersByTimeAsync(10);
+		expect(get(pendingInterjections).c11.map((p) => p.id)).toEqual(['y']);
+		const calls = fetch.mock.calls.length;
+		await vi.advanceTimersByTimeAsync(120_000);
+		expect(fetch.mock.calls.length).toBe(calls);
+		vi.useRealTimers();
+	});
+
+	it('one taken back while the server was asked is not shown as waiting again', async () => {
+		let answer!: (r: Response) => void;
+		vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>((r) => (answer = r))));
+		pendingInterjections.set({ c: [item('z')] });
+		trackInterjections('c', { messages: { m: { done: true, output: [] } } });
+		await new Promise((r) => setTimeout(r, 0));
+		returnedInterjections.set({ c: [{ ...item('z'), reason: 'withdrawn' }] }); // Take back, meanwhile
+		answer(json({ accepting: true, known: true, delivered: [], pending: [{ id: 'z', text: 't-z', files: [] }], returned: [] }));
+		await new Promise((r) => setTimeout(r, 20));
+		expect(get(pendingInterjections).c ?? []).toEqual([]);
+	});
+
 	it('a server that does not know the reply (restarted) still gets the browser copy back', async () => {
 		vi.stubGlobal('fetch', vi.fn(async () => json({ accepting: false, pending: [], returned: [], known: false })));
 		pendingInterjections.set({ c: [item('lost')] });
