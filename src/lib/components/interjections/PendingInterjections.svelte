@@ -2,7 +2,6 @@
 	// Fork addition (0.3.3): above the chat input, the messages waiting for the model's next
 	// step (each can be withdrawn), and a notice when a message came back because the reply
 	// ended first. Returned messages go back into the input box via onRestore.
-	import { onDestroy } from 'svelte';
 	import { toast } from 'svelte-sonner';
 	import {
 		pendingInterjections,
@@ -38,10 +37,8 @@
 			toast.info(next);
 		}
 	};
-	const unsubscribe = returnedInterjections.subscribe((all) => {
-		if ((all[chatId] ?? []).length) queueMicrotask(restore);
-	});
-	onDestroy(unsubscribe);
+	// fork on 0.13.5 (merge review): also when this input box switches to a chat that has some waiting
+	$: if (chatId && ($returnedInterjections[chatId] ?? []).length) queueMicrotask(restore);
 
 	const withdraw = async (item: PendingInterjection) => {
 		busy = new Set([...busy, item.id]);

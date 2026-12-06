@@ -104,8 +104,9 @@ describe('0.3.5', () => {
 		const back = takeReturned('c2');
 		expect(back.map((p) => [p.id, p.reason, p.serverHeld])).toEqual([['r1', 'not_delivered', true]]);
 		await vi.waitFor(() => expect(calls.some((c) => c.startsWith('POST') && c.endsWith('/m/returned/ack'))).toBe(true));
-		await syncInterjections('c2', history); // once per reply
-		expect(calls.filter((c) => c.startsWith('GET')).length).toBe(1);
+		await syncInterjections('c2', history); // fork on 0.13.5: read again on every open, no duplicates
+		expect(calls.filter((c) => c.startsWith('GET')).length).toBe(2);
+		expect(get(pendingInterjections).c2.map((p) => p.id)).toEqual(['p1']);
 	});
 
 	it('C3: a reply that ended gets back what the server kept, each message once', async () => {

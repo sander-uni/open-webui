@@ -48,7 +48,7 @@
 				imageClassName="rounded-lg max-h-[75vh] max-w-full"
 				onError={() => markFailed(file)}
 			/>
-		{:else if isKind(file, 'video') && localUrl(file)}
+		{:else if (file.type === 'video' || isKind(file, 'video')) && localUrl(file)}
 			<!-- svelte-ignore a11y-media-has-caption -->
 			<video
 				class="w-full max-h-[75vh] rounded-lg"
@@ -59,7 +59,7 @@
 				preload="metadata"
 				on:error={() => markFailed(file)}
 			></video>
-		{:else if isKind(file, 'audio') && localUrl(file)}
+		{:else if (file.type === 'audio' || isKind(file, 'audio')) && localUrl(file)}
 			<!-- svelte-ignore a11y-media-has-caption -->
 			<audio
 				class="w-full"

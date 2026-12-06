@@ -3,7 +3,10 @@
 	// It is mounted under every reply that has no text yet, for every model (cloud ones too),
 	// so it draws nothing unless the manager has something to say about this model.
 	import { toast } from 'svelte-sonner';
-	import { models, settings, user } from '$lib/stores';
+	import { settings, user } from '$lib/stores';
+	import { getChatContext } from '$lib/components/chat/context';
+	// fork on 0.13.5: the enclosing chat's models (side tabs keep their own copy)
+	const { models } = getChatContext();
 	import { cancelManagedLoad, loadManagedModel } from '$lib/apis/model-manager';
 	import OperationPlan from './OperationPlan.svelte';
 	import {

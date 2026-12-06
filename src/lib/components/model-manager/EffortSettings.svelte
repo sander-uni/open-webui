@@ -55,7 +55,7 @@
 
 	const refreshPicker = async () => {
 		try {
-			owuiModels.set(await getModels(localStorage.token));
+			owuiModels.set(await getModels(localStorage.token, false, true)); // 0.13.5: refresh, not the cache
 		} catch {
 			// the picker reads the new levels at its next model list refresh
 		}

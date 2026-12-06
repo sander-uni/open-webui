@@ -444,6 +444,9 @@ function buildDetailToken(
 	return null;
 }
 
+/** fork: the output item each detail token was built from (tool-chain paging keys its steps by it). */
+export const detailTokenSource = new WeakMap<OutputDetailToken, OutputItem>();
+
 export function isHiddenToolCall(item: OutputItem): boolean {
 	return (
 		item.type === 'function_call' &&
@@ -595,6 +598,7 @@ export function buildOutputDisplayItems(
 			}
 			const token = buildDetailToken(item, index === output.length - 1, toolOutputByCallId);
 			if (token) {
+				detailTokenSource.set(token, item); // fork
 				currentDetailTokens.push(token);
 			}
 			// fork: a tool's progress and media follow its group, so they stay visible after the step

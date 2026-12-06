@@ -187,6 +187,15 @@ def take_for(chat_id: Optional[str], message_id: Optional[str], user_id: str) ->
     return out
 
 
+def end_paused(chat_id: str, user_id: str) -> None:
+    """fork on 0.13.5: the user stopped a reply paused for an approval or a question; what waits goes
+    back to the browser."""
+    with _lock:
+        now = time.time()
+        for key in [k for k, r in _runs.items() if k[0] == chat_id and r.user_id == user_id and r.paused]:
+            _keep_returned(_runs.pop(key), now)
+
+
 def _run_for(chat_id: str, message_id: str, user_id: str) -> Optional[Run]:
     run = _runs.get((chat_id, message_id))
     return run if run is not None and run.user_id == user_id else None

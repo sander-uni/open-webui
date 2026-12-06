@@ -2186,6 +2186,12 @@ async def process_chat_payload(request, form_data, user, metadata, model):
                     db_messages.append(assistant_message)
                     output = assistant_message.get('output')
                     output = output if isinstance(output, list) else []
+                    if metadata.get('tool_approval_resume'):
+                        # fork on 0.13.5 (merge review r2): messages sent during the pause reach the resumed
+                        # request (also after a rejection or an ask_user answer), with the last tool result
+                        await attach_waiting_interjections(
+                            request, metadata, user, chat_id, assistant_message_id, output
+                        )
                     if metadata.get('tool_approval_resume') == 'tools' or pending_tool_calls(output):
                         pending_assistant_message = assistant_message
 
@@ -3306,6 +3312,37 @@ async def execute_tool_call(form_data, metadata, event_caller, tool_call, histor
         result = {'error': str(e)}
     tool_call['status'] = 'failed' if _is_tool_result_error(result) else 'completed'
     return params, result, tool, tool_type
+
+
+async def attach_waiting_interjections(request, metadata, user, chat_id, message_id, output: list) -> None:
+    """fork on 0.13.5: the user's messages that waited during a pause go with the newest tool result of
+    the reply (saved too), so the resumed model request reads them."""
+    target = next((item for item in reversed(output) if item.get('type') == 'function_call_output'), None)
+    if target is None or not is_saved_chat_id(chat_id) or not message_id:
+        return
+    waiting = interjections.take_for(chat_id, message_id, user.id)
+    if not waiting:
+        return
+    block = await interjections.build(request, waiting, metadata, user)
+    parts = [
+        {'type': 'input_text', 'text': '\n\n' + block['text'], 'interjection': True},
+        *({'type': 'input_image', 'image_url': url, 'interjection': True} for url in block['images']),
+    ]
+
+    def add(item: dict) -> None:
+        current = item.get('output')
+        if isinstance(current, str):
+            current = [{'type': 'input_text', 'text': current}]
+        item['output'] = [*(current or []), *parts]
+        item['interjections'] = [*(item.get('interjections') or []), *block['display']]
+
+    async with Chats.edit_message_output(chat_id, message_id) as saved:
+        if saved:
+            for item in saved.get('output') or []:
+                if item.get('type') == 'function_call_output' and item.get('id') == target.get('id'):
+                    add(item)
+                    break
+    add(target)
 
 
 async def resume_tool_calls(request, form_data, user, model, metadata, message) -> bool:
@@ -5126,6 +5163,13 @@ async def streaming_chat_response_handler(response, ctx):
                                     output = [*compaction_items, *provider_output]
                                     if compaction_items and isinstance(data.get('output_index'), int):
                                         data = {**data, 'output_index': data['output_index'] + len(compaction_items)}
+                                    if compaction_items and isinstance(data.get('response'), dict):
+                                        # fork on 0.13.5 (merge review): response.output is the provider's
+                                        # items only; the browser would drop the compaction steps with it
+                                        data = {
+                                            **data,
+                                            'response': {k: v for k, v in data['response'].items() if k != 'output'},
+                                        }
 
                                     if not response_data_is_delta:
                                         await flush_pending_delta_data()
@@ -6099,6 +6143,8 @@ async def streaming_chat_response_handler(response, ctx):
                                 'held': True,
                                 **({'interjection': block} if last else {}),
                             }
+                        if not round_error and tool_call_iterations > 0:
+                            tool_call_iterations -= 1  # fork on 0.13.5: held calls did not run
 
                     tool_approval_mode = metadata.get('params', {}).get('tool_approval_mode', 'full')
                     if (
@@ -6793,6 +6839,8 @@ async def streaming_chat_response_handler(response, ctx):
                         if item.get('status') == 'in_progress' or is_running_tool_call:
                             item['status'] = 'incomplete'
 
+                    # fork on 0.13.5 (merge review): waiting messages are given back before the browser asks
+                    interjections.finish(interjection_run)
                     await event_emitter({'type': 'chat:tasks:cancel', 'data': {'output': cancelled_output}})
                     if save_to_chat:
                         await Chats.upsert_message_to_chat_by_id_and_message_id(

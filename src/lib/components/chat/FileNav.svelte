@@ -17,6 +17,8 @@
 	import { toast } from 'svelte-sonner';
 	import { getContext, onMount, onDestroy, tick } from 'svelte';
 	import type { Readable } from 'svelte/store';
+	import { config } from '$lib/stores'; // fork: the admin's default file sorting
+	import { getFilesystemSortDefault, type FilesystemSortDefault } from '$lib/utils/custom-settings'; // fork
 	import type { i18n as I18n } from 'i18next';
 	import {
 		machines,
@@ -477,9 +479,18 @@
 		requestId: number;
 	};
 
-	// fork: newest first by default (the files an agent just wrote are on top).
+	// fork: newest first by default (the files an agent just wrote are on top); Admin Settings > Custom
+	// Settings > Filesystem can choose another default.
 	let sortBy: SortMode = 'date';
 	let sortAsc = false;
+	let filesystemSortDefault: FilesystemSortDefault;
+	// Apply a changed admin default, while preserving manual sorting on unrelated config updates.
+	$: if (filesystemSortDefault !== getFilesystemSortDefault($config?.custom_settings)) {
+		filesystemSortDefault = getFilesystemSortDefault($config?.custom_settings);
+		const [mode, direction] = filesystemSortDefault.split('_') as [SortMode, 'asc' | 'desc'];
+		sortBy = mode;
+		sortAsc = direction === 'asc';
+	}
 	let showHidden = false;
 	let viewMode: 'grid' | 'list' = 'list';
 	let visibleEntries: BrowserRow[] = [];

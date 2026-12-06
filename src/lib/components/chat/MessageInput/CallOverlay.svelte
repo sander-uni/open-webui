@@ -59,8 +59,6 @@
 	let avatarSpeaking = false;
 	let outputLevel = 0;
 	let callAudioElement: HTMLAudioElement;
-	let fallbackElement: HTMLAudioElement | null = null; // fork: see playAudio
-	let fallbackOwner: object | null = null; // fork 0.3.5: which playback owns its handlers
 	let playbackContext: AudioContext | undefined;
 	let playbackSource: MediaElementAudioSourceNode | undefined;
 	let playbackAnalyser: AnalyserNode | undefined;
@@ -588,46 +586,8 @@
 				audioElement.onpause = finish;
 
 				audioElement.play().catch((error) => {
-					// fork: iOS refuses a media element that was never started by a tap. This one
-					// is first used after the call began, so fall back to the page's audio element,
-					// which the chat's AudioQueue unlocks on the first tap (no avatar animation then).
-					const shared = document.getElementById('audioElement') as HTMLAudioElement | null;
-					if (settled || signal.aborted || destroyed) return;
-					if (error?.name !== 'NotAllowedError' || !shared) {
-						console.error(error);
-						finish(error);
-						return;
-					}
-					audioElement.onpause = null;
-					audioElement.onerror = null;
-					audioElement.onended = null;
-					// Only this playback may clear the shared element's handlers (a later one owns them then).
-					const owner = {};
-					fallbackOwner = owner;
-					const done = (e: unknown = null) => {
-						if (fallbackOwner === owner) {
-							shared.onended = shared.onerror = shared.onpause = null;
-							fallbackOwner = null;
-							fallbackElement = null;
-						}
-						finish(e as Error | null);
-					};
-					signal.addEventListener('abort', () => shared.pause(), { once: true });
-					shared.src = audio.src;
-					shared.muted = false;
-					shared.playbackRate = audioElement.playbackRate;
-					shared.onended = () => done();
-					shared.onerror = () => done();
-					shared.onpause = () => done();
-					fallbackElement = shared;
-					if (signal.aborted) {
-						done();
-						return;
-					}
-					shared.play().catch((e) => {
-						if (!signal.aborted) console.error(e);
-						done(e);
-					});
+					console.error(error);
+					finish(error);
 				});
 			});
 		} else {
@@ -658,9 +618,6 @@
 			audioElement.pause();
 			audioElement.currentTime = 0;
 		}
-		// fork: the shared element used when the call's own one was refused (iOS); pausing it
-		// ends that playback through its onpause, like the call's own element above
-		fallbackElement?.pause();
 	};
 
 	let audioAbortController = new AbortController();

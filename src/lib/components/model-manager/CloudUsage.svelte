@@ -3,7 +3,9 @@
 	// (or a workspace model on one) is selected: "5h 12% · wk 3%", the reset times in the tooltip.
 	// Read from the model manager every 60 s while the tab is visible, and right after a reply.
 	import { onDestroy } from 'svelte';
-	import { models } from '$lib/stores';
+	import { getChatContext } from '$lib/components/chat/context';
+	// fork on 0.13.5: the enclosing chat's models (side tabs keep their own copy)
+	const { models } = getChatContext();
 	import { getCloudUsage, type CloudUsage } from '$lib/apis/model-manager';
 	import Tooltip from '$lib/components/common/Tooltip.svelte';
 	import { baseIdOf, effortMeta } from './effort';

@@ -1787,7 +1787,7 @@ async def chat_completion(
                     return {'status': True, 'chat_id': metadata.get('chat_id'), 'paused': True}
                 # fork on 0.13.5 (merge review r1): a reply that offers tools takes the user's messages from
                 # here on, not only once the model starts answering; else they would go to upstream's queue
-                if form_data.get('tools'):
+                if form_data.get('tools') and form_data.get('stream'):
                     early_interjection_run = interjections.start(
                         metadata.get('chat_id'), metadata.get('message_id'), user.id
                     )
@@ -2364,6 +2364,8 @@ async def stop_tasks_by_chat_id_endpoint(request: Request, chat_id: str, user=De
         for task_id in task_ids:
             result = await stop_task(request.app.state.redis, task_id)
 
+    interjections.end_paused(chat_id, user.id)  # fork on 0.13.5: a stopped pause takes no more messages
+
     if not socket_id and str(result.get('message', '')).startswith('No tasks found'):
         messages_map = await Chats.get_messages_map_by_chat_id(chat_id) or {}
         for message_id, message in messages_map.items():
@@ -2467,8 +2469,6 @@ async def get_app_config(request: Request):
         'ui.enable_password_change_form',
         'machines.connections',
         'folders.enable',
-        'skills.lazy_loading.enable',  # fork
-        'models.default_params',  # fork
         'folders.max_file_count',
         'channels.enable',
         'channels.encryption.enable',
@@ -2582,9 +2582,6 @@ async def get_app_config(request: Request):
                     'enable_machines': ENABLE_TOOL_SERVERS
                     and any(connection.get('enabled', True) for connection in config.get('machines.connections') or []),
                     'enable_folders': config.get('folders.enable'),
-                    # fork: Integrations' skills line
-                    'enable_skill_lazy_loading': config.get('skills.lazy_loading.enable'),
-                    'default_function_calling': (config.get('models.default_params') or {}).get('function_calling'),
                     'folder_max_file_count': config.get('folders.max_file_count'),
                     'enable_channels': config.get('channels.enable'),
                     'enable_encrypted_channels': config.get('channels.encryption.enable'),

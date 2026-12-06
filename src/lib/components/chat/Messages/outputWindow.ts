@@ -1,6 +1,7 @@
 import {
 	buildOutputDisplayItems,
 	COMPACTION_ITEM_TYPE,
+	detailTokenSource,
 	getInlineFileFromToolOutput,
 	getMessageText,
 	isHiddenToolCall,
@@ -185,9 +186,20 @@ function computeGroupStarts(
 	return starts;
 }
 
+/** fork on 0.13.5: upstream renders these as their own block (structuredOutput.ts), never in a group. */
+function isVisualizationCall(item: OutputItem | undefined): boolean {
+	return (
+		item?.type === 'function_call' &&
+		item.tool_type === 'builtin' &&
+		item.tool_id === 'builtin:render_visualization' &&
+		!!(item.call_id || item.id)
+	);
+}
+
 /** True for items that stay inside one consecutive details group when rendered. */
 function continuesRun(item: OutputItem | undefined, calls: Map<string, OutputItem>): boolean {
 	if (!item) return true;
+	if (isVisualizationCall(item)) return false;
 	if (DETAIL_TYPES.has(item.type ?? '')) return true;
 	if (item.type === 'function_call_output') {
 		if (hasNote(item)) return false; // renders the user's message
@@ -375,7 +387,9 @@ export function selectOutputWindow(
 			hiddenTotals.compactionCount++;
 		else if (item.type === 'image_generation_call') hiddenTotals.imageCount++;
 		else if (hasNote(item)) hiddenTotals.interjectionCount++;
-		else if (item.type === 'function_call' || OPENAI_TOOL_NAMES[item.type ?? '']) {
+		else if (isVisualizationCall(item)) {
+			// fork on 0.13.5: a chart or diagram, not a tool step of the chain
+		} else if (item.type === 'function_call' || OPENAI_TOOL_NAMES[item.type ?? '']) {
 			const name = toolName(item);
 			hiddenTotals.toolCallCount++;
 			hiddenTotals.toolCounts[name] = (hiddenTotals.toolCounts[name] ?? 0) + 1;
@@ -401,6 +415,7 @@ export function selectOutputWindow(
 		const addHidden = (index: number) => {
 			const item = output[index];
 			if (!item || selected.has(index) || !continuesRun(item, calls)) return;
+			if (isHiddenToolCall(item)) return; // fork on 0.13.5: renders nothing, so no count
 			if (isStep(item)) summary.steps++;
 			if (item.type === 'open_webui:code_interpreter') {
 				summary.codeInterpreterCount++;
@@ -499,10 +514,6 @@ export function buildWindowDisplayItems(
 			}
 		: undefined;
 	const items = buildOutputDisplayItems(output, window?.extras ?? extras, groupOf);
-	const details = output.filter(
-		(item) => DETAIL_TYPES.has(item.type ?? '') && !isSkippedCall(item) && !isHiddenToolCall(item)
-	);
-	let index = 0;
 	items.forEach((item, position) => {
 		const tokens =
 			item.type === 'detail_group'
@@ -512,7 +523,7 @@ export function buildWindowDisplayItems(
 					: [];
 		let first: number | undefined;
 		for (const token of tokens) {
-			const source = details[index++];
+			const source = detailTokenSource.get(token); // fork on 0.13.5: the renderer's own source
 			const key = source && outputKeys.get(source);
 			if (key) detailKeys.set(token, key);
 			if (first === undefined && source) first = sourceIndexes.get(source);

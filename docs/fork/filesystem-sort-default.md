@@ -68,3 +68,7 @@ repository source fingerprint remain intact. `prepare-demo.mjs` records the actu
 served artifacts and relevant production source files in that catalog.
 The optional `DEMO_BROWSER_BRIDGE` environment variable supports an external
 display adapter. Recordings use only synthetic files and a test administrator.
+
+**On 0.13.5:** upstream's FileNav sorts its own entries; the fork only sets its starting order from this
+setting (FileNav.svelte, `getFilesystemSortDefault`). `src/lib/utils/filesystem-sort.ts` (the old comparator)
+was removed with its tests.

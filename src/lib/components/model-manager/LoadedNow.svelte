@@ -5,7 +5,10 @@
 	// modelmgr 0.12.0: a second row for the toolbox PC's own engine (its own slot, its own Unload).
 	import { getContext } from 'svelte';
 	import { toast } from 'svelte-sonner';
-	import { models, user } from '$lib/stores';
+	import { user } from '$lib/stores';
+	import { getChatContext } from '$lib/components/chat/context';
+	// fork on 0.13.5: the enclosing chat's models (side tabs keep their own copy)
+	const { models } = getChatContext();
 	import { pinManagedModel, unloadManagedModel } from '$lib/apis/model-manager';
 	import ConfirmDialog from '$lib/components/common/ConfirmDialog.svelte';
 	import { managedId, managerState, refreshManagerState } from './state';

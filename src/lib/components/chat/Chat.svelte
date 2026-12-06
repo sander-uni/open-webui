@@ -37,7 +37,6 @@
 
 	import {
 		chatId as _chatId,
-		chatParams as chatParamsStore,
 		config,
 		type Model,
 		models as _models,
@@ -736,7 +735,6 @@
 	};
 
 	let params = {};
-	$: chatParamsStore.set(params); // fork: Integrations' skills line
 	let chatVariables = {};
 	let showChatVariablesModal = false;
 	let loadedChatIdProp = '';
@@ -2716,7 +2714,6 @@
 	};
 
 	$: trackInterjections($chatId, history); // fork 0.3.3: delivered, or back to the input
-	$: syncInterjections($chatId, history); // fork 0.3.5: what the server kept (also after a reload)
 
 	const onHistoryChange = (history) => {
 		if (history) {
@@ -3704,6 +3701,9 @@
 					}
 					if (!$mobile) messageInput?.focus({ preventScroll: true });
 				}
+				// fork 0.3.5: what the server kept (also after a reload). fork on 0.13.5 (merge review): read on
+				// every open, after the saved draft is in the input box, so a returned message adds to it
+				if (!signal.aborted) syncInterjections($chatId, history);
 				return true;
 			} else {
 				console.warn('[note-chat] chat response missing chat payload', {
@@ -3813,6 +3813,7 @@
 					? [...queue]
 					: queue.slice(0, boundary);
 		const queuedMessageIds = new Set(queuedMessages.map((m) => m.id));
+		let unsent = queuedMessages; // fork on 0.13.5: not yet handed to the running reply
 		try {
 			const combinedPrompt = queuedMessages.map((m) => m.prompt).join('\n\n');
 			const combinedFiles = queuedMessages.flatMap((m) => m.files);
@@ -3822,13 +3823,33 @@
 				[targetChatId]: (q[targetChatId] ?? []).filter((m) => !queuedMessageIds.has(m.id))
 			}));
 
-			await submitPrompt(combinedPrompt, combinedFiles);
+			// fork on 0.13.5 (merge review, Gemini 1.2): a running reply that takes interjections gets the
+			// queued messages at its next step instead of Open WebUI's queue
+			if (
+				!embedded &&
+				lastMessage?.role === 'assistant' &&
+				!lastMessage.done &&
+				(await acceptsInterjections(targetChatId, lastMessage.id))
+			) {
+				while (
+					unsent.length &&
+					(await sendInterjection(targetChatId, lastMessage.id, unsent[0].prompt, unsent[0].files ?? [], true))
+				) {
+					unsent = unsent.slice(1);
+				}
+			}
+			if (unsent.length) {
+				await submitPrompt(
+					unsent.length === queuedMessages.length ? combinedPrompt : unsent.map((m) => m.prompt).join('\n\n'),
+					unsent.length === queuedMessages.length ? combinedFiles : unsent.flatMap((m) => m.files)
+				);
+			}
 		} catch (error) {
 			console.error(error);
 			chatRequestQueues.update((q) => ({
 				...q,
 				[targetChatId]: [
-					...queuedMessages.map((entry) => ({ ...entry, error: String(error) })),
+					...unsent.map((entry) => ({ ...entry, error: String(error) })),
 					...(q[targetChatId] ?? [])
 				]
 			}));
@@ -4964,30 +4985,49 @@
 		// instead of the queue. A reply without tools takes none: Open WebUI queues it as before.
 		if (!bridgeRequest) {
 			const running = history.currentId ? history.messages[history.currentId] : null;
-			if (running?.role === 'assistant' && !running.done && (await acceptsInterjections($chatId, running.id))) {
-				// fork 0.3.5 (review C8): take this draft out of the composer now, so typing or
-				// attaching during the upload wait / request is never erased afterwards.
+			if (running?.role === 'assistant' && !running.done) {
+				// fork on 0.13.5 (merge review r2): chat, history and draft are taken before any wait, so a
+				// chat opened meanwhile is never cleared, sent into or given this draft's attachments
 				const sentChat = $chatId;
+				const sentHistory = history;
 				const draftText = userPrompt ?? '';
 				const draftFiles = files;
-				messageInput?.setText('');
-				prompt = '';
-				files = [];
-				try {
-					if (await sendInterjection(sentChat, running.id, draftText, draftFiles, true)) {
+				const moved = () => $chatId !== sentChat || history !== sentHistory;
+				if (await acceptsInterjections(sentChat, running.id)) {
+					if (moved()) {
+						keepUnsent(sentChat, draftText, draftFiles);
 						return { status: 'rejected' };
 					}
-				} catch (e) {
-					toast.error(`${e}`);
-					keepUnsent(sentChat, draftText, draftFiles);
-					return { status: 'rejected' };
+					// fork 0.3.5 (review C8): take this draft out of the composer now, so typing or
+					// attaching during the upload wait / request is never erased afterwards.
+					messageInput?.setText('');
+					prompt = '';
+					files = [];
+					try {
+						if (await sendInterjection(sentChat, running.id, draftText, draftFiles, true)) {
+							return { status: 'rejected' };
+						}
+					} catch (e) {
+						toast.error(`${e}`);
+						keepUnsent(sentChat, draftText, draftFiles);
+						return { status: 'rejected' };
+					}
+					if (moved()) {
+						keepUnsent(sentChat, draftText, draftFiles);
+						return { status: 'rejected' };
+					}
+					// The reply stopped taking messages meanwhile: Open WebUI's own queue takes this draft.
+					// fork on 0.13.5 (merge review): what was typed since stays in the composer.
+					const last = history.currentId ? history.messages[history.currentId] : null;
+					if (last?.role === 'assistant' && !last.done && !usesBackendQueue(draftFiles)) {
+						chatRequestQueues.update((q) => ({
+							...q,
+							[sentChat]: [...(q[sentChat] ?? []), { id: uuidv4(), prompt: draftText, files: draftFiles }]
+						}));
+						return { status: 'rejected' };
+					}
+					return (await submitPrompt(draftText, draftFiles)) ?? { status: 'rejected' };
 				}
-				// The reply stopped taking messages meanwhile: Open WebUI's own queue takes it.
-				if ($chatId !== sentChat) {
-					keepUnsent(sentChat, draftText, draftFiles);
-					return { status: 'rejected' };
-				}
-				files = [...draftFiles, ...files];
 			}
 		}
 

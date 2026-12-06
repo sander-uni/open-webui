@@ -321,10 +321,7 @@
 				(item.model?.tags ?? []).some(
 					(tag) => tag.name.toLowerCase() === selectedTag.toLowerCase()
 				)) &&
-			(!selectedConnectionType ||
-				(selectedConnectionType === 'direct'
-					? item.model?.direct
-					: item.model?.connection_type === selectedConnectionType))
+			(!selectedConnectionType || item.model?.connection_type === selectedConnectionType)
 	);
 	$: pickerQuick = pickerMode && !searchValue.trim() && !selectedTag && !selectedConnectionType;
 	$: pickerList = !pickerMode

@@ -721,3 +721,50 @@ describe('whole clusters (fork): the window never starts inside one once the rep
 		}
 	});
 });
+
+describe('0.13.5 hidden calls and visualizations (fork, merge review)', () => {
+	const hidden: OutputItem[] = [
+		{
+			type: 'function_call',
+			id: 'skills',
+			call_id: 'skills',
+			name: 'list_available_skills',
+			status: 'completed',
+			hidden: true,
+			arguments: '{}'
+		},
+		{ type: 'function_call_output', id: 'skills-out', call_id: 'skills', output: [{ type: 'input_text', text: '[]' }] }
+	];
+	const viz: OutputItem[] = [
+		{
+			type: 'function_call',
+			id: 'viz',
+			call_id: 'viz',
+			name: 'render_visualization',
+			tool_type: 'builtin',
+			tool_id: 'builtin:render_visualization',
+			status: 'completed',
+			arguments: '{}'
+		},
+		{ type: 'function_call_output', id: 'viz-out', call_id: 'viz', output: [{ type: 'input_text', text: 'ok' }] }
+	];
+
+	it('keys every tool step by its own item', () => {
+		const output = [...hidden, ...viz, ...chain(2)];
+		const window = selectOutputWindow(output, Infinity, { live: false });
+		const display = buildWindowDisplayItems(window.output, window);
+		const keys = display.flatMap((item: any) =>
+			item.type === 'detail_group' ? item.tokens : item.type === 'detail_single' ? [item.token] : []
+		).map((token: any, i: number) => getOutputDetailKey(token, i));
+		expect(keys.some((key) => key.includes('skills') || key.includes('viz'))).toBe(false);
+		expect(keys.filter((key) => key.startsWith('function_call:c')).length).toBe(2);
+	});
+
+	it('does not count hidden calls in the paging line or the group header', () => {
+		const output = [...hidden, ...chain(3)];
+		const window = selectOutputWindow(output, 2, { live: false });
+		expect(window.totalSteps).toBe(6);
+		expect(Object.keys(window.hiddenTotals.toolCounts)).not.toContain('list_available_skills');
+		expect(Object.keys(window.hiddenRun?.toolCounts ?? {})).not.toContain('list_available_skills');
+	});
+});

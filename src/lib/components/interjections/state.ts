@@ -34,6 +34,13 @@ export const returnedInterjections = writable<Record<string, PendingInterjection
 /** Text of a temporary chat's file is sent along (it was never uploaded); bounded. */
 const INLINE_TEXT_LIMIT = 1_000_000;
 
+const inlineText = (f: any): string | undefined =>
+	typeof f?.content === 'string'
+		? f.content
+		: typeof f?.file?.data?.content === 'string'
+			? f.file.data.content
+			: undefined;
+
 /** The parts of an attached file the backend needs (never the whole upload record). */
 const fileRef = (f: any) => ({
 	type: f?.type,
@@ -42,9 +49,10 @@ const fileRef = (f: any) => ({
 	content_type: f?.content_type ?? f?.file?.meta?.content_type ?? '',
 	...(f?.type === 'filesystem' ? { path: f?.path ?? f?.url ?? f?.id } : {}),
 	...(f?.type === 'image' && typeof f?.url === 'string' && f.url.startsWith('data:') ? { url: f.url } : {}),
-	// 0.3.5 (review C5): a temporary chat keeps a text file's content in the browser only
-	...(f?.type === 'text' && typeof f?.content === 'string'
-		? { content: f.content.slice(0, INLINE_TEXT_LIMIT) }
+	// 0.3.5 (review C5): a temporary chat keeps a text file's content in the browser only;
+	// fork on 0.13.5 (merge review): a web page's text sits in file.data.content
+	...(f?.type === 'text' && inlineText(f) !== undefined
+		? { content: (inlineText(f) ?? '').slice(0, INLINE_TEXT_LIMIT) }
 		: {})
 });
 
@@ -90,7 +98,9 @@ export const sendInterjection = async (
 	if (files.some((f) => ['uploading', 'error'].includes(f?.status))) {
 		throw 'An attachment did not finish uploading. Remove it or try again.';
 	}
-	const usable = files.filter((f) => f && (f.id || f.url || f.path));
+	const usable = files.filter(
+		(f) => f && (f.id || f.url || f.path || (f.type === 'text' && inlineText(f) !== undefined))
+	);
 	const id = await addInterjection(localStorage.token, chatId, messageId, text, usable.map(fileRef));
 	if (!id) return false;
 	pendingInterjections.update((all) => ({
@@ -189,24 +199,19 @@ export const trackInterjections = (chatId: string, history: any) => {
 	for (const [messageId, items] of ended) settle(chatId, messageId, items);
 };
 
-const synced = new Set<string>();
-
 /**
  * 0.3.5 (review C3): when a chat opens (also after a reload), read what the server still has for
  * its latest reply: messages waiting for the next step, and messages that came back.
+ * fork on 0.13.5 (merge review): called by loadChat on every open, not once per session.
  */
 export const syncInterjections = async (chatId: string, history: any) => {
 	const messageId = history?.currentId;
 	const message = messageId ? history?.messages?.[messageId] : null;
 	if (!chatId || !message || message.role !== 'assistant') return;
-	const key = `${chatId}:${messageId}`;
-	if (synced.has(key)) return;
-	synced.add(key);
 	let state;
 	try {
 		state = await getInterjectionState(localStorage.token, chatId, messageId);
 	} catch {
-		synced.delete(key);
 		return;
 	}
 	if (state.pending?.length) {

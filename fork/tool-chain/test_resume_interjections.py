@@ -1,0 +1,52 @@
+"""A reply resumed after a pause (approval, rejection, ask_user answer) gives the model the messages
+that waited, with its newest tool result, saved too (merge review r2). Needs the full backend
+(Open WebUI venv, DATA_DIR pointing at a scratch folder); skipped elsewhere."""
+
+import asyncio
+from contextlib import asynccontextmanager
+
+import pytest
+
+middleware = pytest.importorskip('open_webui.utils.middleware')
+from open_webui.utils import interjections  # noqa: E402
+
+
+class User:
+    id = 'u1'
+
+
+def test_waiting_messages_go_with_the_newest_tool_result(monkeypatch):
+    interjections._runs.clear()
+    run = interjections.start('chat-1', 'reply-1', 'u1')
+    interjections.pause(run)
+    interjections.add('chat-1', 'reply-1', 'u1', 'use the blue one', [])
+
+    output = [
+        {'type': 'function_call', 'id': 'fc1', 'call_id': 'a'},
+        {'type': 'function_call_output', 'id': 'o1', 'call_id': 'a', 'output': [{'type': 'input_text', 'text': 'r1'}]},
+        {'type': 'function_call', 'id': 'fc2', 'call_id': 'b'},
+        {'type': 'function_call_output', 'id': 'o2', 'call_id': 'b', 'output': 'rejected'},
+    ]
+    saved = {'output': [dict(item) for item in output]}
+
+    @asynccontextmanager
+    async def edit(chat_id, message_id):
+        assert (chat_id, message_id) == ('chat-1', 'reply-1')
+        yield saved
+
+    async def build(request, items, metadata, user):
+        return {'text': 'USER: ' + items[0].text, 'images': [], 'display': [{'id': items[0].id}]}
+
+    monkeypatch.setattr(middleware.Chats, 'edit_message_output', edit)
+    monkeypatch.setattr(interjections, 'build', build)
+    monkeypatch.setattr(middleware, 'is_saved_chat_id', lambda chat_id: True)
+
+    asyncio.run(middleware.attach_waiting_interjections(None, {}, User(), 'chat-1', 'reply-1', output))
+
+    for items in (output, saved['output']):
+        last = items[-1]
+        assert last['output'][0] == {'type': 'input_text', 'text': 'rejected'}
+        assert last['output'][-1]['text'].endswith('USER: use the blue one')
+        assert last['interjections'][0]['id']
+        assert 'interjections' not in items[1]
+    assert interjections.take_for('chat-1', 'reply-1', 'u1') == []  # delivered once

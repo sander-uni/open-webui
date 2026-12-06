@@ -54,3 +54,19 @@ def test_resumed_reply_takes_what_waited_during_the_pause():
     assert [i.text for i in ij.take_for('c1', 'm1', 'u1')] == ['steer']
     assert ij.take_for('c1', 'm1', 'u1') == []
     assert ij.take_for(None, 'm1', 'u1') == []
+
+
+def test_stopping_a_paused_reply_gives_messages_back():
+    fresh()
+    run = ij.start('c1', 'm1', 'u1')
+    ij.pause(run)
+    ij.add('c1', 'm1', 'u1', 'during the pause', [])
+    other = ij.start('c2', 'm9', 'u1')
+    ij.pause(other)
+    ij.end_paused('c1', 'other-user')  # someone else's stop changes nothing
+    assert ij.state('c1', 'm1', 'u1')['accepting'] is True
+    ij.end_paused('c1', 'u1')
+    state = ij.state('c1', 'm1', 'u1')
+    assert state['accepting'] is False
+    assert [i['text'] for i in state['returned']] == ['during the pause']
+    assert ij.state('c2', 'm9', 'u1')['accepting'] is True  # other chats keep theirs
