@@ -230,15 +230,12 @@ _COMPACTION_TYPE = 'open_webui:ctxproxy_compaction'  # utils/compaction_steps.py
 _CONV_KEY = re.compile(r'^[0-9a-f]{1,64}$')
 
 
-def _compaction_key(output, n: int, chat_id: str) -> str | None:
-    """The ctxproxy conversation key of compaction #n in a stored reply's output. merge review r12 (Sol): only
-    with the server's mark for this chat (a user can write their own replies' output)."""
-    from open_webui.utils.compaction_steps import signed
-
+def _compaction_key(output, n: int) -> str | None:
+    """The ctxproxy conversation key of compaction #n in a stored reply's output."""
     for item in reversed(output if isinstance(output, list) else []):
         if isinstance(item, dict) and item.get('type') == _COMPACTION_TYPE and item.get('n') == n:
             conv = item.get('conv')
-            if isinstance(conv, str) and _CONV_KEY.match(conv) and signed(chat_id, conv, item.get('sig')):
+            if isinstance(conv, str) and _CONV_KEY.match(conv):
                 return conv
     return None
 
@@ -265,7 +262,7 @@ async def get_compaction(chat_id: str, message_id: str, n: int, conv: str = '', 
         key = recorded
         if not key:
             message = await Chats.get_message_by_id_and_message_id(chat_id, message_id)
-            key = _compaction_key((message or {}).get('output'), n, chat_id)
+            key = _compaction_key((message or {}).get('output'), n)
     if not key:
         raise HTTPException(status_code=404, detail=f'This reply has no compaction #{n}.')
     try:

@@ -5142,9 +5142,6 @@ async def streaming_chat_response_handler(response, ctx):
                         if change is None:
                             return
                         output_index, item, added = change
-                        if item.get('conv') and metadata.get('chat_id'):
-                            # merge review r12 (Sol): the server's mark; the summary viewer trusts no other key
-                            item['sig'] = compaction_steps.sign(metadata['chat_id'], item['conv'])
                         if target is prior_output:
                             # Continue sends the whole output with every event; no index to map.
                             await emit_response_completion_event({'type': 'response.output_item.done', 'item': item.copy()})
