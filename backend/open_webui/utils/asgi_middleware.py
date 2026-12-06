@@ -51,8 +51,20 @@ log = logging.getLogger(__name__)
 
 class BrowserCORSMiddleware(CORSMiddleware):
     async def __call__(self, scope, receive, send):
+        # fork: a request from an opaque origin (a sandboxed preview, a machine page) never carries
+        # the login cookie. Whether a browser sends a SameSite=Lax cookie with a sandboxed frame's
+        # credentialed fetch varies, and with allow_credentials the CORS layer would answer
+        # `Access-Control-Allow-Origin: null` + credentials, letting the sandbox read the API as the
+        # user. Capability routes authorize by the token in their URL and need no cookie.
+        # Nor does it get CORS headers: only capability routes answer opaque origins (their own CORS).
+        opaque = False
+        if scope.get('type') in ('http', 'websocket'):
+            headers = scope.get('headers') or []
+            if any(k == b'origin' and v.strip().lower() == b'null' for k, v in headers):
+                scope = {**scope, 'headers': [(k, v) for k, v in headers if k != b'cookie']}
+                opaque = True
         # Sandboxed pages have an opaque origin; capability routes handle their own CORS.
-        if re.match(r'^/api/v1/machines/[^/]+/browser/view/', scope.get('path', '')):
+        if opaque or re.match(r'^/api/v1/machines/[^/]+/browser/view/', scope.get('path', '')):
             await self.app(scope, receive, send)
         else:
             await super().__call__(scope, receive, send)
@@ -154,6 +166,12 @@ class AppHTTPMiddleware:
                         headers.append(key, value)
                     elif lower == 'cache-control' and 'no-store' in headers.get('cache-control', ''):
                         continue
+                    elif lower in ('referrer-policy', 'x-content-type-options', 'cross-origin-resource-policy') and (
+                        lower in headers
+                    ):
+                        # fork: a route's stricter choice (no-referrer for token URLs, nosniff,
+                        # same-origin media) is kept.
+                        continue
                     else:
                         headers[key] = value
             await send(message)
@@ -184,6 +202,10 @@ class AppHTTPMiddleware:
             return False
 
         path = scope.get('path', '')
+        # fork: only app pages are share targets; an API path (a machine's proxied page redirecting
+        # to '?shared=...') must not be turned into a redirect out of its route.
+        if path.startswith('/api/'):
+            return False
         raw_query = scope.get('query_string', b'')
         # This middleware only acts on /watch?v= and ?shared= URLs; skip the
         # decode + parse_qs work for every other GET. (A false positive on the

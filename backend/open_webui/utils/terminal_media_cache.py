@@ -347,7 +347,7 @@ async def _transfer(entry: Entry, base_url: str, headers: dict, cookies: dict, p
                 raise MediaCacheError(f'The terminal answered {response.status}', 502)
             if response.headers.get('content-encoding', 'identity').lower() != 'identity':
                 raise MediaCacheError('The terminal sent the file compressed', 502)
-            upstream_type = response.headers.get('content-type', '')
+            upstream_type = response.headers.get('content-type', '').lower()
             if upstream_type.startswith(('application/json', 'text/')):
                 raise MediaCacheError('The terminal did not send a media file', 502)
             fd = os.open(part, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
@@ -396,6 +396,8 @@ async def _fill(entry: Entry, base_url: str, headers: dict, cookies: dict, path:
         except asyncio.CancelledError:
             if 'transfer' in locals() and not transfer.done():
                 transfer.cancel()
+                # fork: let the copy stop writing before the caller removes its part file.
+                await asyncio.gather(transfer, return_exceptions=True)
             raise
         finally:
             _fills.release()

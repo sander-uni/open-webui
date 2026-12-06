@@ -34,6 +34,9 @@
 		readFile,
 		downloadFileBlob,
 		downloadFilePreview,
+		prepareMachineMedia,
+		machineFileUrl,
+		type TransferProgress,
 		archiveFromMachine,
 		uploadToMachine,
 		createDirectory,
@@ -474,8 +477,9 @@
 		requestId: number;
 	};
 
-	let sortBy: SortMode = 'name';
-	let sortAsc = true;
+	// fork: newest first by default (the files an agent just wrote are on top).
+	let sortBy: SortMode = 'date';
+	let sortAsc = false;
 	let showHidden = false;
 	let viewMode: 'grid' | 'list' = 'list';
 	let visibleEntries: BrowserRow[] = [];
@@ -718,6 +722,9 @@
 	let fileModelData: ArrayBuffer | null = null;
 	let fileDocxData: ArrayBuffer | null = null;
 	let fileLoading = false;
+	// fork: progress of a large audio/video load, shown under the spinner.
+	let fileLoadProgress: TransferProgress | null = null;
+	let mediaLoad: AbortController | null = null;
 	let filePreviewRef: FilePreview;
 	let commentPreviewRef: CommentFilePreview;
 	let commentGeneration = 0;
@@ -893,6 +900,8 @@
 			comparison = null;
 			pinnedComparison = null;
 		}
+		// fork: a media load for the previous machine or chat is no longer wanted.
+		if (machineChanged || !machine || (chatChanged && oldChatId)) mediaLoad?.abort();
 
 		if (mounted && machine) {
 			if (chatChanged && chatId && !oldChatId && !machineChanged) {
@@ -1177,7 +1186,40 @@
 	};
 
 	// File preview management
+	// fork: audio/video. Through the proxy the file is copied into Open WebUI's cache once and
+	// played from there with seeking; where the cache is unavailable it still loads whole, now with
+	// progress. Opening another file stops waiting for this one.
+	const loadMedia = async (machine: MachineTarget, filePath: string): Promise<string | null> => {
+		mediaLoad?.abort();
+		const controller = new AbortController();
+		mediaLoad = controller;
+		const onProgress = (progress: TransferProgress) => {
+			if (mediaLoad === controller) fileLoadProgress = progress;
+		};
+		try {
+			const prepared = await prepareMachineMedia(
+				machine,
+				filePath,
+				controller.signal,
+				onProgress
+			);
+			if (prepared !== 'unavailable') {
+				if ('url' in prepared) return prepared.url;
+				if (!controller.signal.aborted) toast.error(prepared.error);
+				return null;
+			}
+			const result = await downloadFileBlob(machine, filePath, controller.signal, onProgress);
+			return result ? URL.createObjectURL(result.blob) : null;
+		} finally {
+			if (mediaLoad === controller) {
+				mediaLoad = null;
+				fileLoadProgress = null;
+			}
+		}
+	};
+
 	const clearFilePreview = () => {
+		mediaLoad?.abort();
 		commentGeneration++;
 		fileSearchTarget = null;
 		documentTargetPage = null;
@@ -1416,7 +1458,11 @@
 					}
 				: null;
 		const current = () =>
-			generation === loadGeneration && selector === effectiveMachineId && session === chatId;
+			generation === loadGeneration &&
+			selector === effectiveMachineId &&
+			// fork: the first message saves a new chat (no id -> id) without changing the panel;
+			// a file opened before that is still the one on screen.
+			(session === chatId || (!session && !!chatId));
 		openedFile = null;
 		if (machineContext) machineContext = { ...machineContext, file: null };
 		dirty = false;
@@ -1458,11 +1504,9 @@
 			const result = await downloadFileBlob(machine, filePath);
 			if (result) next.fileImageUrl = URL.createObjectURL(result.blob);
 		} else if (isVideo(filePath)) {
-			const result = await downloadFileBlob(machine, filePath);
-			if (result) next.fileVideoUrl = URL.createObjectURL(result.blob);
+			next.fileVideoUrl = await loadMedia(machine, filePath);
 		} else if (isAudio(filePath)) {
-			const result = await downloadFileBlob(machine, filePath);
-			if (result) next.fileAudioUrl = URL.createObjectURL(result.blob);
+			next.fileAudioUrl = await loadMedia(machine, filePath);
 		} else if (isPdf(filePath)) {
 			const result = await downloadFileBlob(machine, filePath);
 			if (result) next.filePdfData = await result.blob.arrayBuffer();
@@ -1584,18 +1628,46 @@
 
 	let downloading = false;
 
+	// fork: the "Preparing download" toast counts what has arrived (at most a few updates a second).
+	const formatMB = (bytes: number) =>
+		`${(bytes / 1024 / 1024).toFixed(bytes < 10 * 1024 * 1024 ? 1 : 0)} MB`;
+	const downloadProgressToast = (toastId: string | number) => {
+		let last = 0;
+		return ({ received, total }: TransferProgress) => {
+			const now = Date.now();
+			if (now - last < 250 && received !== total) return;
+			last = now;
+			const text = total
+				? `${$i18n.t('Downloading')} ${Math.floor((received / total) * 100)} % (${formatMB(received)} / ${formatMB(total)})`
+				: `${$i18n.t('Downloading')} ${formatMB(received)}`;
+			toast.loading(text, { id: toastId });
+		};
+	};
+
 	const downloadFile = async (path: string) => {
 		const machine = selectedMachine;
 		if (!machine || downloading) return;
 
+		// Directories end with '/', downloaded as a ZIP archive
+		const isDir = path.endsWith('/');
+		// fork: through the proxy a file goes straight to the browser's own download, which shows
+		// progress and writes to disk as it arrives (no copy in memory first).
+		const nativeUrl = isDir ? null : machineFileUrl(machine, path);
+		if (nativeUrl) {
+			const a = document.createElement('a');
+			a.href = nativeUrl;
+			a.download = path.split('/').pop() ?? 'file';
+			a.click();
+			return;
+		}
+
 		downloading = true;
 		const toastId = toast.loading($i18n.t('Preparing download...'));
+		const onProgress = downloadProgressToast(toastId);
 		try {
-			// Directories end with '/', downloaded as a ZIP archive
-			const isDir = path.endsWith('/');
 			const result = isDir
-				? await archiveFromMachine(machine, [path.replace(/\/$/, '')])
-				: await downloadFileBlob(machine, path);
+				? await archiveFromMachine(machine, [path.replace(/\/$/, '')], onProgress)
+				: await downloadFileBlob(machine, path, undefined, onProgress);
 			if (!result) {
 				toast.error($i18n.t('Download failed'));
 				return;
@@ -2148,7 +2220,7 @@
 		const toastId = toast.loading($i18n.t('Preparing download...'));
 		try {
 			// Archive everything into a single ZIP
-			const result = await archiveFromMachine(machine, paths);
+			const result = await archiveFromMachine(machine, paths, downloadProgressToast(toastId));
 			if (!result) {
 				toast.error($i18n.t('Download failed'));
 				return;
@@ -2355,6 +2427,7 @@
 		overwriteChoice?.(false);
 		disposed = true;
 		++loadGeneration;
+		mediaLoad?.abort(); // fork: stop polling or downloading a media file nobody will see
 		dirtyChoice?.resolve(false);
 		clearMatchRequest();
 		if (fileImageUrl) URL.revokeObjectURL(fileImageUrl);
@@ -2880,6 +2953,7 @@
 							{selectedFile}
 							readOnly={!selectedFileWritable}
 							{fileLoading}
+							loadProgress={fileLoadProgress}
 							{fileImageUrl}
 							{fileVideoUrl}
 							{fileAudioUrl}

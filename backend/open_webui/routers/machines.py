@@ -9,6 +9,7 @@ Routes:
 """
 
 import asyncio
+import inspect
 import json
 import logging
 import re
@@ -19,7 +20,7 @@ from urllib.parse import quote, unquote, urljoin, urlsplit
 
 import aiohttp
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from multidict import CIMultiDict
 from open_webui.config import MACHINE_PROXY_HEADERS
 from open_webui.env import AIOHTTP_CLIENT_SESSION_SSL, ENABLE_TOOL_SERVERS
@@ -32,6 +33,7 @@ from open_webui.utils.browser import browser_access, create_browser_token
 from open_webui.utils.tether import RelayInterrupted, get_machine_connections
 from open_webui.utils.headers import bearer_auth_header, normalize_bearer_token
 from open_webui.utils.json_codec import JSONCodec
+from open_webui.utils import terminal_media_cache  # fork
 from open_webui.utils.machines import MachineError, managed, local as local_machines, ssh as ssh_machines
 from open_webui.utils.machines.managed import describe
 from open_webui.utils.machines import (
@@ -42,7 +44,6 @@ from open_webui.utils.machines import (
     machine_chat_uploads,
 )
 from pydantic import BaseModel, Field
-from starlette.background import BackgroundTask
 from starlette.requests import ClientDisconnect
 from yarl import URL
 
@@ -51,12 +52,62 @@ log = logging.getLogger(__name__)
 router = APIRouter()
 router.include_router(templates_router, prefix='/templates')
 
-STREAMING_CONTENT_TYPES = ('application/octet-stream', 'image/', 'application/pdf', 'text/event-stream')
 ADMIN_API_PATHS = ('api/v1/policies', 'api/v1/status', 'api/v1/terminals')
-# Drop the upstream's server and date: uvicorn adds its own and forwarding both duplicates them.
-STRIPPED_RESPONSE_HEADERS = frozenset(
-    ('transfer-encoding', 'connection', 'content-encoding', 'content-length', 'server', 'date')
+
+# fork (72deace65, ported to machines): the machine is a sandbox and everything it sends is
+# untrusted. Only these response headers reach the browser; everything else (Set-Cookie, CSP,
+# HSTS, Clear-Site-Data, Refresh, Link, CORS, ...) is dropped.
+FORWARDED_RESPONSE_HEADERS = frozenset(
+    (
+        'content-type',
+        'content-disposition',
+        'content-language',
+        'etag',
+        'last-modified',
+        'vary',
+        'accept-ranges',
+        'content-range',
+        'location',  # rewritten by _proxy_location, dropped when it would leave the machine
+    )
 )
+# Browser views are fetched by their own sandboxed (opaque-origin) pages and authorized by the
+# token in their URL, never by a cookie: they may allow any origin, but never credentials.
+BROWSER_CORS_HEADERS = frozenset(
+    (
+        'access-control-allow-origin',  # '*' only
+        'access-control-allow-methods',
+        'access-control-allow-headers',
+        'access-control-expose-headers',
+        'access-control-max-age',
+    )
+)
+# Whatever the machine sends runs as an opaque origin, even when opened directly in a tab (the
+# preview iframes use the same sandbox by default), so it can never read Open WebUI's storage or
+# call its API as the user. The global middleware keeps this CSP and this no-store.
+SANDBOX_RESPONSE_HEADERS = {
+    'Content-Security-Policy': 'sandbox allow-scripts allow-forms allow-popups allow-modals allow-downloads',
+    'X-Content-Type-Options': 'nosniff',
+    # Responses are per user; the machine cannot make them cacheable for anyone else.
+    'Cache-Control': 'private, no-store',
+    # Browser-view and file-preview URLs carry their token in the path.
+    'Referrer-Policy': 'no-referrer',
+}
+# Files (previews of what the agent wrote, opened in a tab or a preview frame) get no popups or
+# dialogs: nothing a file needs, and a popup at Open WebUI's address is a phishing page.
+FILE_SANDBOX_CSP = 'sandbox allow-scripts allow-forms allow-downloads'
+# Open Terminal's browser session ids (token_hex) and capabilities (token_urlsafe). Anything else
+# from the machine is refused before it is signed into a browser token or put into a URL.
+BROWSER_ID = re.compile(r'[A-Za-z0-9_-]{1,256}')
+# Bodies Open WebUI rewrites are read into memory first, so they have a limit; everything else
+# is streamed. The machine's own browser view rewrites pages up to 16 MiB.
+SESSION_JSON_LIMIT = 1024 * 1024
+PORT_HTML_LIMIT = 16 * 1024 * 1024
+# How long the machine may take to start answering; the body itself has no total limit.
+HEADER_SECONDS = 300
+
+
+class _TooLarge(Exception):
+    pass
 
 
 # ---------------------------------------------------------------------------
@@ -364,6 +415,13 @@ def _port_browser_html(body: bytes, prefix: str, port: int) -> bytes:
 })();
 """.replace('__CONFIG__', config)
     html = body.decode('utf-8', errors='replace')
+    # fork: every root-relative link grows by the prefix: refuse pages that would grow past twice
+    # the read limit (16 MiB of 'src="/' would otherwise become gigabytes).
+    growth, budget = len(escape(prefix, quote=True)), 2 * PORT_HTML_LIMIT - len(html)
+    for _ in re.finditer(r"""\b(?:href|src|action)\s*=\s*["']/(?!/)""", html, flags=re.I):
+        budget -= growth
+        if budget < 0:
+            raise _TooLarge()
     # Root-relative assets otherwise resolve against WebUI instead of the port.
     html = re.sub(
         r"""(\b(?:href|src|action)\s*=\s*["'])/(?!/)""",
@@ -372,9 +430,12 @@ def _port_browser_html(body: bytes, prefix: str, port: int) -> bytes:
         flags=re.I,
     )
     bridge = '<script>' + script + '</script>'
-    head = re.search(r'<head\b[^>]*>', html, re.I)
-    if head:
-        html = html[: head.end()] + bridge + html[head.end() :]
+    # fork: linear: only the first '<head' can match (any later one needs the same '>'), so no
+    # rescans of a page full of unfinished '<head ' tags.
+    head = re.search(r'<head\b', html, re.I)
+    head_end = html.find('>', head.end()) if head else -1
+    if head_end >= 0:
+        html = html[: head_end + 1] + bridge + html[head_end + 1 :]
     else:
         html = bridge + html
     return html.encode('utf-8')
@@ -416,24 +477,113 @@ def _sanitize_proxy_path(path: str) -> str | None:
     return cleaned
 
 
+def _machine_mount(request: Request, server_id: str) -> str | None:
+    """fork: the Open WebUI path of this machine's routes (/api/v1/machines/{server_id})."""
+    marker = f'/machines/{server_id}/'
+    index = request.url.path.find(marker)
+    return None if index < 0 else request.url.path[: index + len(marker) - 1]
+
+
+def _proxy_location(
+    value: str,
+    *,
+    public: str,
+    root: str,
+    upstream_path: str,
+    query: str = '',
+    port: str | None = None,
+    forbid_chats: bool = False,
+) -> str | None:
+    """fork: a machine's redirect, kept inside the proxy path it came from.
+
+    The browser follows same-origin redirects with the user's cookie and the original method, so
+    a sandbox answering ``307 Location: /api/v1/chats/`` to a DELETE would otherwise delete the
+    user's chats. The target is resolved as a URL on the machine (against ``upstream_path`` and
+    the request's ``query``) and must stay under the machine path ``root`` ('/' for the proxy,
+    '/browser/view/{sid}/{capability}/' or '/files/serve/' for browser views); it is then served
+    under ``public``, the Open WebUI path that maps to ``root``. Without a chat in the request
+    (``forbid_chats``) it can never pick one. Other hosts and schemes are dropped, except an app
+    behind the port proxy naming its own origin (http://localhost:{port}).
+    """
+    if not value or value != value.strip() or any(c in value for c in '\\\r\n\t\x00'):
+        return None
+    parts = urlsplit(value)
+    port_root = f'/proxy/{port}' if port else ''  # the machine path of the port app's own '/'
+    if parts.scheme or parts.netloc or value.startswith('//'):
+        if not (port and parts.scheme.lower() == 'http' and parts.netloc.lower() == f'localhost:{port}'):
+            return None
+        target, ref_query, fragment = port_root + (parts.path or '/'), parts.query, parts.fragment
+    elif parts.path.startswith('/'):
+        # An app behind the port proxy thinks it runs at '/': its '/login' is its own.
+        target, ref_query, fragment = port_root + parts.path, parts.query, parts.fragment
+    else:
+        # Relative, query-only and fragment-only references resolve against the current URL.
+        base = 'http://machine/' + upstream_path.lstrip('/') + (f'?{query}' if query else '')
+        joined = urlsplit(urljoin(base, value))
+        target, ref_query, fragment = joined.path or '/', joined.query, joined.fragment
+    # The router decodes the path, _sanitize_proxy_path then decodes until stable, and browsers treat
+    # %2e%2e as '..': judge the path exactly as the redirected request will be judged (decoded until
+    # stable, encoded separators refused at every depth), then send back a re-encoded path with no
+    # dot segments in any spelling.
+    decoded = target
+    for _ in range(8):
+        if re.search(r'%(2f|5c|00)', decoded, re.IGNORECASE):
+            return None
+        once = unquote(decoded)
+        if once == decoded:
+            break
+        decoded = once
+    if unquote(decoded) != decoded:  # still encoded after the cap
+        return None
+    if any(c in decoded for c in '\\\r\n\t\x00'):
+        return None
+    normalized = '/' + posixpath.normpath(decoded).lstrip('/')
+    if decoded.endswith('/') and not normalized.endswith('/'):
+        normalized += '/'
+    if normalized == root.rstrip('/'):
+        normalized = root
+    if not normalized.startswith(root):
+        return None
+    if forbid_chats and (normalized == '/chats' or normalized.startswith('/chats/')):
+        return None
+    # Open WebUI's own routes under the machine path never receive a machine's redirect (a
+    # same-origin redirect would carry Sec-Fetch-Site: same-origin into them).
+    if root == '/' and any(
+        normalized == route or normalized.startswith(route + '/') for route in ('/cached-media', '/browser/view')
+    ):
+        return None
+    location = public.rstrip('/') + '/' + quote(normalized[len(root) :], safe="/:@!$&'()*+,;=-._~")
+    if ref_query:
+        location += '?' + ref_query
+    if fragment:
+        location += '#' + fragment
+    return location
+
+
 @router.api_route(
     '/{server_id}/browser/view/{sid}/{browser_token}/{path:path}',
     methods=['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'],
 )
 async def browser_http(request: Request, server_id: str, sid: str, browser_token: str, path: str):
     user, data = await browser_access(server_id, sid, browser_token)
-    if data.get('resource') == 'files':
+    files = data.get('resource') == 'files'
+    if not files and not (BROWSER_ID.fullmatch(sid) and BROWSER_ID.fullmatch(str(data.get('capability', '')))):
+        raise HTTPException(400, 'Invalid browser session')
+    if files:
         if request.method not in ('GET', 'HEAD', 'OPTIONS'):
             raise HTTPException(405, 'File preview tokens are read-only')
         file_path = _sanitize_proxy_path(path)
         if file_path is None:
             raise HTTPException(400, 'Invalid file path')
         path = f'files/serve/{file_path}'
+        root = '/files/serve/'
     else:
         page_path = _sanitize_proxy_path(path) if path else ''
         if page_path is None:
             raise HTTPException(400, 'Invalid path')
         path = f'browser/view/{sid}/{data["capability"]}/{page_path}'
+        root = f'/browser/view/{sid}/{data["capability"]}/'
+    mount = _machine_mount(request, server_id)
     return await _proxy_machine(
         server_id,
         path,
@@ -441,6 +591,12 @@ async def browser_http(request: Request, server_id: str, sid: str, browser_token
         user,
         context=browser_context(data),
         browser_auth=data['relay'],
+        # fork: only remote-browser pages may share with other origins; file previews never.
+        browser_cors=not files,
+        # fork: a redirect stays inside this view (or this file preview) and its token.
+        redirects=None
+        if mount is None
+        else {'public': f'{mount}/browser/view/{quote(sid, safe="")}/{quote(browser_token, safe="")}', 'root': root},
     )
 
 
@@ -481,11 +637,17 @@ async def browser_ws(ws: WebSocket, server_id: str, sid: str, browser_token: str
     try:
         user, data = await browser_access(server_id, sid, browser_token)
         connection = await find_machine_connection(user, server_id, browser_context(data), request=ws)
+        origin = ws.headers.get('origin')
         if (
             kind not in ('ws', 'stream', 'vnc')
             or data.get('resource') == 'files'
             or not ENABLE_TOOL_SERVERS
             or not connection
+            # fork: ids checked before they go into the machine URL; and only Open WebUI's own pages
+            # or its opaque viewer frames (Origin: null) open the relay, never another site.
+            or not BROWSER_ID.fullmatch(sid)
+            or not BROWSER_ID.fullmatch(str(data.get('capability', '')))
+            or (origin is not None and origin != 'null' and urlsplit(origin).netloc != ws.headers.get('host'))
         ):
             raise HTTPException(403, 'Browser access denied')
         chat = data.get('chat', '')
@@ -494,7 +656,7 @@ async def browser_ws(ws: WebSocket, server_id: str, sid: str, browser_token: str
         return
     await ws.accept()
     base = get_machine_url(connection).replace('https://', 'wss://').replace('http://', 'ws://')
-    url = f'{base}/browser/view/{sid}/{quote(data["capability"], safe="")}/{kind}'
+    url = f'{base}/browser/view/{quote(sid, safe="")}/{quote(data["capability"], safe="")}/{kind}'
     headers = {'X-User-Id': user.id, 'X-Session-Id': chat, **machine_headers(connection)}
     if data['relay'].get('authorization'):
         headers['Authorization'] = data['relay']['authorization']
@@ -558,6 +720,125 @@ async def list_machines(request: Request, user=Depends(get_verified_user)):
 PROXY_METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS']
 
 
+def _request_context(request: Request) -> dict:
+    return {
+        'instance_user_id': request.headers.get('x-terminal-user-id'),
+        'chat_id': request.path_params.get('chat_id') or request.headers.get('x-session-id'),
+        'model_id': request.headers.get('x-terminal-model-id'),
+    }
+
+
+# fork: registered before the catch-all proxy so these paths never reach the machine.
+@router.get('/{server_id}/cached-media')
+@router.get('/{server_id}/chats/{chat_id}/cached-media')
+async def cached_machine_media(
+    server_id: str,
+    request: Request,
+    path: str,
+    prepare: bool = False,
+    user=Depends(get_verified_user),
+):
+    """fork: play a machine's audio/video with seeking: a local copy, served with byte ranges.
+
+    Open Terminal (0.14 and 0.18) serves files whole, without ranges. ``prepare=true`` starts the
+    copy and returns its progress as JSON; without it the response is the file (waiting for the
+    copy if needed).
+    """
+    # Cookie-authenticated: only Open WebUI's own pages may start copies or read them.
+    if request.headers.get('sec-fetch-site', 'same-origin') not in ('same-origin', 'none'):
+        return JSONResponse({'error': 'Not allowed from another site'}, status_code=403)
+    target = await _machine_target(server_id, 'files/view', request, user, context=_request_context(request))
+    if isinstance(target, Response):
+        return target
+    if not path.startswith('/') or '\x00' in path or len(path) > 4096:
+        return JSONResponse({'error': 'Invalid path'}, status_code=400)
+    base_url = target['base_url']
+    # The cache talks HTTP itself; Tether, SSH and local machines play through the plain proxy.
+    if not base_url.startswith(('http://', 'https://')):
+        return JSONResponse({'error': 'Seekable playback is not available for this machine'}, status_code=501)
+    headers = target['headers']
+    key = terminal_media_cache.cache_key(
+        user_id=user.id,
+        server_id=server_id,
+        base_url=base_url,
+        # Everything that selects the instance, workspace or chat on the machine, never the key.
+        context=json.dumps(sorted((k.lower(), v) for k, v in headers.items() if k.lower() != 'authorization')),
+        session=target['session_id'] or '',
+        path=path,
+    )
+    try:
+        # A player that gives up stops waiting (and holding the entry) at once.
+        entry = await _until_disconnect(
+            request,
+            terminal_media_cache.prepare(
+                key=key,
+                base_url=base_url,
+                headers=headers,
+                cookies=target['cookies'],
+                path=path,
+                wait=not prepare,
+                owner=user.id,
+                lease=not prepare,
+            ),
+            None,
+            # A copy that finished with a reader counted just as the player left would otherwise
+            # keep that reader (and the entry) forever.
+            on_abandon=None if prepare else terminal_media_cache.release,
+        )
+    except terminal_media_cache.MediaCacheError as error:
+        return JSONResponse({'error': str(error)}, status_code=error.status)
+    except ClientDisconnect:
+        return Response(status_code=499)
+    except (aiohttp.ClientError, TimeoutError) as error:
+        log.error('Machine media cache error: %s', str(error) or type(error).__name__)
+        return JSONResponse({'error': 'The machine could not be reached'}, status_code=502)
+    if prepare:
+        return JSONResponse(terminal_media_cache.progress(entry), headers={'Cache-Control': 'no-store'})
+    # prepare(lease=True) counted this reader; the response releases it however it ends
+    # (seeking aborts requests all the time).
+    try:
+        return _LeasedFileResponse(
+            entry.file,
+            on_close=lambda: terminal_media_cache.release(entry),
+            media_type=entry.media_type,
+            headers=dict(terminal_media_cache.SECURITY_HEADERS),
+            content_disposition_type='inline',
+            filename=posixpath.basename(path),
+        )
+    except Exception:
+        terminal_media_cache.release(entry)
+        raise
+
+
+class _LeasedFileResponse(FileResponse):
+    def __init__(self, *args, on_close, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._on_close = on_close
+
+    async def __call__(self, scope, receive, send):
+        # FileResponse keeps reading the file after the browser leaves (the server drops the
+        # sends), which a seek does all the time: stop serving on the disconnect.
+        async def disconnected():
+            while (await receive())['type'] != 'http.disconnect':
+                pass
+
+        serve = asyncio.ensure_future(super().__call__(scope, receive, send))
+        watch = asyncio.ensure_future(disconnected())
+        try:
+            done, _ = await asyncio.wait({serve, watch}, return_when=asyncio.FIRST_COMPLETED)
+            if serve in done:
+                serve.result()
+        finally:
+            for task in (serve, watch):
+                if not task.done():
+                    task.cancel()
+                    try:
+                        await task
+                    except BaseException:
+                        pass
+            self._on_close()
+
+
 @router.api_route('/{server_id}/{path:path}', methods=PROXY_METHODS)
 # Register the chat route before the catch-all.
 @router.api_route('/{server_id}/chats/{chat_id}/{path:path}', methods=PROXY_METHODS)
@@ -567,20 +848,15 @@ async def proxy_machine(
     request: Request,
     user=Depends(get_verified_user),
 ):
-    return await _proxy_machine(
-        server_id,
-        path,
-        request,
-        user,
-        context={
-            'instance_user_id': request.headers.get('x-terminal-user-id'),
-            'chat_id': request.path_params.get('chat_id') or request.headers.get('x-session-id'),
-            'model_id': request.headers.get('x-terminal-model-id'),
-        },
-    )
+    return await _proxy_machine(server_id, path, request, user, context=_request_context(request))
 
 
-async def _proxy_machine(server_id, path, request, user, *, context, browser_auth=None):
+async def _machine_target(server_id, path, request, user, *, context, browser_auth=None):
+    """Access checks and the upstream request parts shared by the proxy and the media cache.
+
+    Returns a dict (connection, base_url, safe_path, target_url, headers, cookies, session_id),
+    or a JSONResponse refusing the request.
+    """
     if not ENABLE_TOOL_SERVERS:
         return JSONResponse({'error': 'Tool servers are disabled'}, status_code=403)
 
@@ -608,9 +884,6 @@ async def _proxy_machine(server_id, path, request, user, *, context, browser_aut
     ):
         return JSONResponse({'error': 'Path not allowed'}, status_code=403)
 
-    if request.query_params:
-        target_url += f'?{request.query_params}'
-
     headers = {'X-User-Id': user.id}
     # Forward per-session cwd tracking header
     session_id = context.get('chat_id')
@@ -626,7 +899,10 @@ async def _proxy_machine(server_id, path, request, user, *, context, browser_aut
     elif auth_type == 'bearer':
         headers.update(bearer_auth_header(connection.get('key', '')))
     elif auth_type == 'session':
-        headers.update(bearer_auth_header(request.state.token.credentials))
+        # fork: a cookie-authenticated request (native download, <video>) has no request.state.token.
+        token = getattr(getattr(request.state, 'token', None), 'credentials', None) or request.cookies.get('token')
+        if token:
+            headers.update(bearer_auth_header(token))
     elif auth_type == 'system_oauth':
         # Resolve the token server-side from the caller's OAuth session; never trust a client header.
         oauth_token = None
@@ -655,6 +931,29 @@ async def _proxy_machine(server_id, path, request, user, *, context, browser_aut
                 headers[name] = value
 
     headers.update(machine_headers(connection))
+    return {
+        'connection': connection,
+        'base_url': base_url,
+        'safe_path': safe_path,
+        'target_url': target_url,
+        'headers': headers,
+        'cookies': cookies,
+        'session_id': session_id,
+    }
+
+
+async def _proxy_machine(
+    server_id, path, request, user, *, context, browser_auth=None, browser_cors=False, redirects=None
+):
+    target = await _machine_target(server_id, path, request, user, context=context, browser_auth=browser_auth)
+    if isinstance(target, Response):
+        return target
+    connection, base_url, safe_path = target['connection'], target['base_url'], target['safe_path']
+    headers, cookies, session_id = target['headers'], target['cookies'], target['session_id']
+    target_url = target['target_url']
+    if request.query_params:
+        target_url += f'?{request.query_params}'
+
     content_type = request.headers.get('content-type')
     if content_type:
         headers['Content-Type'] = content_type
@@ -670,112 +969,295 @@ async def _proxy_machine(server_id, path, request, user, *, context, browser_aut
             cookies,
             resource='files',
         )
-        base = request.url.path.removesuffix('/files/preview')
-        return {'url': f'{base}/browser/view/files/{quote(browser_token, safe="")}/'}
+        # fork: built from the machine's own path: the browser-view route has no /chats/ form (the
+        # chat is in the token), and a chat-scoped URL would send this token to the machine.
+        mount = _machine_mount(request, server_id)
+        if mount is None:
+            return JSONResponse({'error': 'Invalid path'}, status_code=400)
+        return {'url': f'{mount}/browser/view/files/{quote(browser_token, safe="")}/'}
 
+    # fork: '/proxy/3000' is the port's root too; its prefix is built, not searched for in the URL.
+    port_match = re.match(r'^proxy/(\d+)(?:/|$)', safe_path)
+    mount = _machine_mount(request, server_id)
+    proxy_base = None if mount is None else mount + (f'/chats/{quote(session_id, safe="")}' if session_id else '')
+    if redirects is None and proxy_base is not None:
+        # fork: a redirect stays inside this machine's proxy path and the request's own chat; a port
+        # app's stays inside its port.
+        redirects = {
+            'public': proxy_base + (f'/proxy/{port_match[1]}' if port_match else ''),
+            'root': f'/proxy/{port_match[1]}/' if port_match else '/',
+            'port': port_match[1] if port_match else None,
+            'forbid_chats': not session_id and not port_match,
+        }
+
+    # fork: no total limit; a large download only fails when the machine stops sending.
     session = get_machine_client(
         base_url,
         connection.get('instance_user_id', user.id),
         service=connection.get('service', 'open_terminal'),
-        timeout=aiohttp.ClientTimeout(total=300, connect=10),
+        timeout=aiohttp.ClientTimeout(total=None, connect=10, sock_read=300),
         trust_env=True,
     )
 
+    upstream_response = None
     try:
         has_body = 'content-length' in request.headers or 'transfer-encoding' in request.headers
-        body = request.stream() if has_body else None
+        body_sent = asyncio.Event()
+        loop = asyncio.get_running_loop()
+        body_moved = [loop.time()]
 
-        upstream_response = await session.request(
-            method=request.method,
-            url=target_url,
-            headers=headers,
-            cookies=cookies,
-            data=body or None,
-            ssl=AIOHTTP_CLIENT_SESSION_SSL,
-            allow_redirects=False,
+        async def body():
+            # Streamed to the machine; disconnect checks wait until it is read (they consume
+            # request messages, which would drop body chunks).
+            async for chunk in request.stream():
+                yield chunk
+                body_moved[0] = loop.time()
+            body_sent.set()
+
+        def upload_stalled():
+            # Neither side moved the upload for HEADER_SECONDS: the machine stopped reading it or
+            # the browser stopped sending it (a gone browser cannot be detected mid-upload).
+            return has_body and not body_sent.is_set() and loop.time() - body_moved[0] > HEADER_SECONDS
+
+        # fork: the wait for the machine's headers has its own deadline and ends when the browser
+        # leaves (the server does not cancel this handler on a disconnect).
+        upstream_response = await _until_disconnect(
+            request,
+            session.request(
+                method=request.method,
+                url=target_url,
+                headers=headers,
+                cookies=cookies,
+                data=body() if has_body else None,
+                ssl=AIOHTTP_CLIENT_SESSION_SSL,
+                allow_redirects=False,
+            ),
+            HEADER_SECONDS,
+            can_check=lambda: not has_body or body_sent.is_set(),
+            stalled=upload_stalled,
         )
 
-        upstream_content_type = upstream_response.headers.get('content-type', '')
-        # Case-insensitive and multi-valued, like the upstream headers: admin headers replace the
-        # machine's whatever their case, and repeated headers such as Set-Cookie all survive.
-        filtered_headers = CIMultiDict(
-            (key, value)
-            for key, value in upstream_response.headers.items()
-            if key.lower() not in STRIPPED_RESPONSE_HEADERS
-        )
-        filtered_headers.update(MACHINE_PROXY_HEADERS)
-
-        port_match = re.match(r'^proxy/(\d+)/', safe_path)
-        port_prefix = None
-        if port_match:
-            port_prefix = request.url.path[: request.url.path.index('/proxy/') + len(port_match[0]) + 1]
-            location = upstream_response.headers.get('location')
-            if location:
-                remote_origin = f'http://localhost:{port_match[1]}'
-                destination = urlsplit(urljoin(f'{remote_origin}/{safe_path[len(port_match[0]) :]}', location))
-                if destination.netloc == urlsplit(remote_origin).netloc:
-                    filtered_headers['Location'] = (
-                        port_prefix
-                        + destination.path.lstrip('/')
-                        + (f'?{destination.query}' if destination.query else '')
-                        + (f'#{destination.fragment}' if destination.fragment else '')
-                    )
-
-        # Stream binary responses directly
-        if any(t in upstream_content_type for t in STREAMING_CONTENT_TYPES):
-
-            async def cleanup():
-                await upstream_response.release()
-                await session.close()
-
-            return StreamingResponse(
-                content=upstream_response.content.iter_any(),
-                status_code=upstream_response.status,
-                headers=filtered_headers,
-                background=BackgroundTask(cleanup),
-            )
-
-        # Buffer text/JSON responses
-        response_body = await upstream_response.read()
-        if (
-            safe_path.startswith('browser/sessions')
-            and upstream_response.status < 300
-            and request.method in ('GET', 'POST', 'PATCH')
-        ):
-            browser_session = json.loads(response_body)
-            if isinstance(browser_session, dict) and browser_session.get('id') and browser_session.get('token'):
-                browser_session['token'] = create_browser_token(
-                    server_id,
-                    user.id,
-                    context.get('instance_user_id'),
-                    session_id or '',
-                    browser_session,
-                    headers,
-                    cookies,
+        # fork: only known-safe headers pass; a redirect stays inside the path it came from.
+        allowed = FORWARDED_RESPONSE_HEADERS | (BROWSER_CORS_HEADERS if browser_cors else frozenset())
+        if safe_path == 'files/view':
+            # The download is named by what the user clicked, never by the machine, and Open Terminal's
+            # files/view never redirects: a redirect could reach a response that names it.
+            allowed = allowed - {'content-disposition', 'location'}
+        filtered_headers = CIMultiDict()
+        for key, value in upstream_response.headers.items():
+            name = key.lower()
+            if name not in allowed:
+                continue
+            if name == 'location':
+                value = (
+                    None
+                    if redirects is None
+                    else _proxy_location(value, upstream_path=safe_path, query=str(request.query_params), **redirects)
                 )
-                response_body = json.dumps(browser_session).encode()
-        if port_prefix and 'text/html' in upstream_content_type:
-            response_body = _port_browser_html(response_body, port_prefix, int(port_match[1]))
-        status_code = upstream_response.status
-        await upstream_response.release()
-        await session.close()
+                if value is None:
+                    continue
+            if name == 'access-control-allow-origin' and value.strip() != '*':
+                continue
+            filtered_headers.add(key, value)
+        filtered_headers.update(MACHINE_PROXY_HEADERS)
+        for key, value in SANDBOX_RESPONSE_HEADERS.items():
+            filtered_headers[key] = value
+        if safe_path.startswith(('files/', 'browser/view/files/')) or (browser_auth is not None and not browser_cors):
+            filtered_headers['Content-Security-Policy'] = FILE_SANDBOX_CSP
 
-        return Response(content=response_body, status_code=status_code, headers=filtered_headers)
+        status_code = upstream_response.status
+        upstream_content_type = ','.join(upstream_response.headers.getall('content-type', ())).lower()
+        rewrite_session = (
+            safe_path.startswith('browser/sessions') and status_code < 300 and request.method in ('GET', 'POST', 'PATCH')
+        )
+        port_prefix = None
+        if port_match and proxy_base is not None and 'text/html' in upstream_content_type and request.method != 'HEAD':
+            port_prefix = f'{proxy_base}/proxy/{port_match[1]}/'
+
+        if rewrite_session or port_prefix:
+            # The only bodies held in memory, each with a limit.
+            limit = SESSION_JSON_LIMIT if rewrite_session else PORT_HTML_LIMIT
+            response_body = await _until_disconnect(
+                request,
+                _read_limited(upstream_response, limit),
+                HEADER_SECONDS,
+                can_check=lambda: not has_body or body_sent.is_set(),
+                stalled=upload_stalled,
+            )
+            if rewrite_session:
+                browser_session = json.loads(response_body)
+                if (
+                    isinstance(browser_session, dict)
+                    and browser_session.get('id')
+                    and browser_session.get('token')
+                    # fork: the machine's ids go into URLs and the signed token; refuse any other shape.
+                    and isinstance(browser_session['id'], str)
+                    and isinstance(browser_session['token'], str)
+                    and BROWSER_ID.fullmatch(browser_session['id'])
+                    and BROWSER_ID.fullmatch(browser_session['token'])
+                ):
+                    browser_session['token'] = create_browser_token(
+                        server_id,
+                        user.id,
+                        context.get('instance_user_id'),
+                        session_id or '',
+                        browser_session,
+                        headers,
+                        cookies,
+                    )
+                    response_body = json.dumps(browser_session).encode()
+                elif isinstance(browser_session, dict) and (browser_session.get('id') or browser_session.get('token')):
+                    raise ValueError('The machine sent an invalid browser session')
+            else:
+                # Up to 16 MiB of regex work: off the event loop.
+                response_body = await asyncio.to_thread(
+                    _port_browser_html, response_body, port_prefix, int(port_match[1])
+                )
+            await _release(upstream_response)
+            upstream_response = None
+            await session.close()
+            return Response(content=response_body, status_code=status_code, headers=filtered_headers)
+
+        # fork: stream every other response (video, audio, archives, JSON too): nothing the machine
+        # sends is held in memory here, and the length passes through so the browser can show
+        # download progress. aiohttp decodes a compressed body, so the length is only kept when the
+        # machine sent it uncompressed.
+        lengths = upstream_response.headers.getall('content-length', ())
+        encoded = any(v.strip().lower() not in ('', 'identity') for v in upstream_response.headers.getall('content-encoding', ()))
+        if (
+            len(lengths) == 1
+            and lengths[0].isascii()
+            and lengths[0].isdigit()
+            and not encoded
+            and status_code >= 200
+            and status_code not in (204, 304)
+        ):
+            filtered_headers['Content-Length'] = lengths[0]
+
+        response = _ClosingStreamingResponse(
+            upstream_response,
+            session,
+            upload_done=lambda: not has_body or body_sent.is_set(),
+            upload_stalled=upload_stalled,
+            status_code=status_code,
+            headers=filtered_headers,
+        )
+        upstream_response = None  # the response owns closing from here on
+        return response
 
     except ClientDisconnect:
-        await session.close()
+        await _close_after_error(upstream_response, session)
         return Response(status_code=499)
+    except _TooLarge:
+        await _close_after_error(upstream_response, session)
+        return JSONResponse({'error': 'The machine sent too much to rewrite'}, status_code=502)
     except RelayInterrupted as error:
-        await session.close()
+        await _close_after_error(upstream_response, session)
         return JSONResponse(error.result(), status_code=502)
     except (aiohttp.ClientConnectionError, TimeoutError) as error:
-        await session.close()
+        await _close_after_error(upstream_response, session)
         log.error('Terminal proxy error: %s', str(error) or type(error).__name__)
         return JSONResponse({'error': f'Machine proxy error: {error}'}, status_code=502)
     except Exception as error:
-        await session.close()
+        await _close_after_error(upstream_response, session)
         log.exception('Terminal proxy error: %s', error)
         return JSONResponse({'error': f'Machine proxy error: {error}'}, status_code=502)
+    except BaseException:
+        # Cancelled (the browser left) before a response existed: close here.
+        await asyncio.shield(_close_after_error(upstream_response, session))
+        raise
+
+
+async def _release(upstream):
+    """aiohttp's release() is sync (returning a no-op awaitable); relay clients' may be async."""
+    result = upstream.release()
+    if inspect.isawaitable(result):
+        await result
+
+
+async def _close_after_error(upstream, session):
+    try:
+        if upstream is not None:
+            await _release(upstream)
+    finally:
+        await session.close()
+
+
+async def _read_limited(upstream, limit: int) -> bytes:
+    body = bytearray()
+    async for chunk in upstream.content.iter_any():
+        body += chunk
+        if len(body) > limit:
+            raise _TooLarge()
+    return bytes(body)
+
+
+async def _until_disconnect(
+    request: Request, awaitable, deadline: float | None, can_check=None, on_abandon=None, stalled=None
+):
+    """fork: await while the browser is still connected (checked every second once ``can_check``
+    allows it) and, with a deadline, at most that long after that. A disconnect raises ClientDisconnect, a
+    deadline TimeoutError; the work is cancelled either way. A result that arrives but is never
+    returned (the wait was cancelled or gave up meanwhile) goes to ``on_abandon``."""
+    task = asyncio.ensure_future(awaitable)
+    loop = asyncio.get_running_loop()
+    end = None
+    returned = False
+    try:
+        while True:
+            done, _ = await asyncio.wait({task}, timeout=1)
+            if done:
+                result = task.result()
+                returned = True
+                return result
+            ready = can_check is None or can_check()
+            # The deadline counts from the end of the upload: a slow upload is not a slow answer.
+            if ready and deadline is not None and end is None:
+                end = loop.time() + deadline
+            if ready and await request.is_disconnected():
+                raise ClientDisconnect()
+            if stalled is not None and stalled():
+                raise TimeoutError('The upload stopped moving')
+            if end is not None and loop.time() > end:
+                raise TimeoutError('The machine did not answer in time')
+    finally:
+        if not task.done():
+            task.cancel()
+            try:
+                await task
+            except BaseException:
+                pass
+        if not returned and on_abandon is not None and task.done() and not task.cancelled():
+            if task.exception() is None:
+                on_abandon(task.result())
+
+
+class _ClosingStreamingResponse(StreamingResponse):
+    """fork: streams an upstream response and always closes it and its session when the ASGI
+    response ends: finished, failed while sending headers, or abandoned mid-body."""
+
+    def __init__(self, upstream, session, upload_done=None, upload_stalled=None, **kwargs):
+        super().__init__(content=upstream.content.iter_any(), **kwargs)
+        self._upstream = upstream
+        self._session = session
+        self._upload_done = upload_done
+        self._upload_stalled = upload_stalled
+
+    async def __call__(self, scope, receive, send):
+        async def gated_receive():
+            # A machine may answer before the upload ends; the upload still owns the request's
+            # messages until then (a second reader would take its chunks). A stalled upload ends the
+            # response like a disconnect; a browser that leaves mid-upload fails the upload itself.
+            while self._upload_done is not None and not self._upload_done():
+                if self._upload_stalled is not None and self._upload_stalled():
+                    return {'type': 'http.disconnect'}
+                await asyncio.sleep(1)
+            return await receive()
+
+        try:
+            await super().__call__(scope, gated_receive, send)
+        finally:
+            await asyncio.shield(_close_after_error(self._upstream, self._session))
 
 
 # WebSocket proxy for interactive terminal sessions

@@ -477,10 +477,39 @@ export const listMachineSkills = async (target: MachineTarget | null): Promise<M
 	}));
 };
 
+export type TransferProgress = { received: number; total: number | null };
+
+// fork: read a response body while reporting how much has arrived.
+const readBlobWithProgress = async (
+	res: Response,
+	onProgress?: (progress: TransferProgress) => void
+): Promise<Blob | null> => {
+	if (!onProgress || !res.body) return res.blob().catch(() => null);
+	const length = Number(res.headers.get('content-length'));
+	const total = Number.isFinite(length) && length > 0 ? length : null;
+	const reader = res.body.getReader();
+	const chunks: Uint8Array[] = [];
+	let received = 0;
+	onProgress({ received, total });
+	try {
+		for (;;) {
+			const { done, value } = await reader.read();
+			if (done) break;
+			chunks.push(value);
+			received += value.byteLength;
+			onProgress({ received, total });
+		}
+	} catch {
+		return null;
+	}
+	return new Blob(chunks as BlobPart[], { type: res.headers.get('content-type') ?? '' });
+};
+
 export const downloadFileBlob = async (
 	target: MachineTarget,
 	path: string,
-	signal?: AbortSignal
+	signal?: AbortSignal,
+	onProgress?: (progress: TransferProgress) => void
 ): Promise<{ blob: Blob; filename: string } | null> => {
 	const url = `${target.baseUrl.replace(/\/$/, '')}/files/view?path=${encodeURIComponent(path)}`;
 	const headers: Record<string, string> = machineHeaders(target);
@@ -490,9 +519,51 @@ export const downloadFileBlob = async (
 	if (!res || !res.ok) return null;
 
 	const filename = path.split('/').pop() ?? 'file';
-	const blob = await res.blob().catch(() => null);
+	const blob = await readBlobWithProgress(res, onProgress);
 	if (!blob) return null;
 	return { blob, filename };
+};
+
+// fork: Open WebUI's proxy is same-origin and accepts the session cookie, so the browser can
+// fetch a file URL itself: a native download with progress, or a <video> that seeks. A URL
+// carries no headers, so only the chat context fits (in the path); targets that also name
+// another user's instance or a model keep using fetch with headers.
+const nativeBase = (target: MachineTarget): string | null =>
+	target.system && !target.context.userId && !target.context.modelId
+		? `${target.baseUrl.replace(/\/$/, '')}${target.context.chatId ? `/chats/${encodeURIComponent(target.context.chatId)}` : ''}`
+		: null;
+
+export const machineFileUrl = (target: MachineTarget, path: string): string | null => {
+	const base = nativeBase(target);
+	return base ? `${base}/files/view?path=${encodeURIComponent(path)}` : null;
+};
+
+const machineMediaUrl = (base: string, path: string) =>
+	`${base}/cached-media?path=${encodeURIComponent(path)}`;
+
+// fork: asks the proxy to copy a media file into its cache; resolves once it can be played with
+// seeking. 'unavailable' means this target or machine cannot use the cache (load it whole).
+export const prepareMachineMedia = async (
+	target: MachineTarget,
+	path: string,
+	signal?: AbortSignal,
+	onProgress?: (progress: TransferProgress) => void
+): Promise<{ url: string } | { error: string } | 'unavailable'> => {
+	const base = nativeBase(target);
+	if (!base) return 'unavailable';
+	const url = `${machineMediaUrl(base, path)}&prepare=true`;
+	for (;;) {
+		const res = await fetch(url, { headers: machineHeaders(target), signal }).catch(() => null);
+		if (signal?.aborted) return { error: 'cancelled' };
+		if (!res) return { error: 'The machine could not be reached' };
+		if (res.status === 501) return 'unavailable';
+		const data = await res.json().catch(() => null);
+		if (!res.ok || !data) return { error: data?.error ?? `Loading failed (${res.status})` };
+		onProgress?.({ received: data.received ?? 0, total: data.total ?? null });
+		if (data.status === 'ready') return { url: machineMediaUrl(base, path) };
+		await new Promise((resolve) => setTimeout(resolve, 500));
+		if (signal?.aborted) return { error: 'cancelled' };
+	}
 };
 
 export const downloadFilePreview = async (
@@ -519,7 +590,8 @@ export const downloadFilePreview = async (
 
 export const archiveFromMachine = async (
 	target: MachineTarget,
-	paths: string[]
+	paths: string[],
+	onProgress?: (progress: TransferProgress) => void
 ): Promise<{ blob: Blob; filename: string } | null> => {
 	const url = `${target.baseUrl.replace(/\/$/, '')}/files/archive`;
 	const headers: Record<string, string> = {
@@ -538,7 +610,7 @@ export const archiveFromMachine = async (
 	const disposition = res.headers.get('content-disposition') ?? '';
 	const match = disposition.match(/filename="?([^"]+)"?/);
 	const filename = match?.[1] ?? 'download.zip';
-	const blob = await res.blob().catch(() => null);
+	const blob = await readBlobWithProgress(res, onProgress);
 	if (!blob) return null;
 	return { blob, filename };
 };
