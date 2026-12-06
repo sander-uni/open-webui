@@ -1254,7 +1254,7 @@
 
 					<div class="group relative flex min-h-0 flex-1 flex-col">
 						{#if filteredItems.length === 0 && pickerQuick && items.length > 0}
-							<div class="px-2 py-2 text-xs text-gray-500 dark:text-gray-400">
+							<div class="px-2 py-2 text-xs text-base-500 dark:text-base-400">
 								{$i18n.t('Models you star or send a message with show up here.')}
 							</div>
 						{:else if filteredItems.length === 0}
@@ -1310,7 +1310,7 @@
 									{#if pickerQuick && (index === 0 || filteredItems[index - 1].section !== item.section)}
 										<div
 											role="presentation"
-											class="px-2 pb-0.5 pt-1.5 text-[0.6875rem] text-gray-500 dark:text-gray-400"
+											class="px-2 pb-0.5 pt-1.5 text-[0.6875rem] text-base-500 dark:text-base-400"
 										>
 											{#if item.section === 'favorites'}
 												<Tooltip
@@ -1513,9 +1513,9 @@
 							id="model-option-{moreIndex}"
 							data-arrow-selected={selectedModelIdx === moreIndex}
 							data-more-models
-							class="focus-ring mt-0.5 flex min-h-8 w-full shrink-0 cursor-pointer select-none items-center justify-between rounded-xl px-2 text-left text-[0.8125rem] text-gray-700 transition-colors duration-75 hover:bg-gray-50/40 dark:text-gray-100 dark:hover:bg-gray-800/40 pointer-coarse:min-h-11 {selectedModelIdx ===
+							class="focus-ring mt-0.5 flex min-h-8 w-full shrink-0 cursor-pointer select-none items-center justify-between rounded-xl px-2 text-left text-[0.8125rem] text-base-700 transition-colors duration-75 hover:bg-base-50/40 dark:text-base-100 dark:hover:bg-base-800/40 pointer-coarse:min-h-11 {selectedModelIdx ===
 							moreIndex
-								? 'bg-gray-50/70 dark:bg-gray-800/60'
+								? 'bg-base-50/70 dark:bg-base-800/60'
 								: ''}"
 							on:click={openBrowser}
 						>

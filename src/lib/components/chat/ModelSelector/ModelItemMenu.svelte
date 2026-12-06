@@ -143,7 +143,7 @@
 				<!-- fork 0.3.4 -->
 				<button
 					type="button"
-					class="select-none flex h-[1.6875rem] w-full items-center gap-2 rounded-xl px-2 text-[0.8125rem] hover:bg-gray-50/40 dark:hover:bg-gray-800/40 transition"
+					class="select-none flex h-[1.6875rem] w-full items-center gap-2 rounded-xl px-2 text-[0.8125rem] hover:bg-base-50/40 dark:hover:bg-base-800/40 transition"
 					on:click={(e) => {
 						e.stopPropagation();
 						e.preventDefault();
@@ -157,7 +157,7 @@
 					<div class="flex items-center">{$i18n.t('Unload')}</div>
 				</button>
 
-				<hr class="border-gray-50 dark:border-gray-800/30 mx-1 my-0.5" />
+				<hr class="border-base-50 dark:border-base-800/30 mx-1 my-0.5" />
 			{/if}
 
 			{#if $visibleControls['models.pin']}

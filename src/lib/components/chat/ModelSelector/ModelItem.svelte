@@ -126,7 +126,7 @@
 		<!-- fork round 4: readable cost before sending, including disabled choices. Short line
 		     under the name; the full explanation is under the picker once the model is chosen. -->
 		{#if mmId && $managerState?.ux?.models?.[mmId]}
-			<div class="order-last whitespace-normal break-words pl-6 text-[0.6875rem] text-gray-500 dark:text-gray-400">
+			<div class="order-last whitespace-normal break-words pl-6 text-[0.6875rem] text-base-500 dark:text-base-400">
 				{$managerState.ux.models[mmId].primary}
 			</div>
 		{/if}
@@ -164,7 +164,7 @@
 			</div>
 
 			{#if idMatch}
-				<div class="min-w-0 truncate text-[0.6875rem] text-gray-500 dark:text-gray-400">
+				<div class="min-w-0 truncate text-[0.6875rem] text-base-500 dark:text-base-400">
 					{item.value.slice(0, idMatch.start)}<mark
 						class="rounded-sm bg-amber-200 text-inherit dark:bg-amber-500/40"
 						>{item.value.slice(idMatch.start, idMatch.end)}</mark
@@ -174,7 +174,7 @@
 
 			{#if item.engineLabel}
 				<div
-					class="shrink-0 rounded-md bg-gray-100 px-1 text-[0.625rem] leading-4 text-gray-600 dark:bg-gray-800 dark:text-gray-300"
+					class="shrink-0 rounded-md bg-base-100 px-1 text-[0.625rem] leading-4 text-base-600 dark:bg-base-800 dark:text-base-300"
 				>
 					{$i18n.t(item.engineLabel)}
 				</div>
@@ -336,7 +336,7 @@
 				tabindex="0"
 				class="focus-ring flex shrink-0 cursor-pointer items-center justify-center rounded-md p-0.5 transition pointer-coarse:p-2 {favorite
 					? 'text-amber-500 [&_svg]:fill-current'
-					: 'text-gray-400 hover:text-amber-500 dark:text-gray-500'}"
+					: 'text-base-400 hover:text-amber-500 dark:text-base-500'}"
 				aria-label={favorite ? $i18n.t('Remove from favourites') : $i18n.t('Add to favourites')}
 				aria-pressed={favorite}
 				data-star={item.value}

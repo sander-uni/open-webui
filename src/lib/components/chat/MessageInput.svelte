@@ -1168,25 +1168,11 @@
 		const attachChat = chatId;
 		// merge review (Gemini 013): the running reply decides (also while it waits for an answer to its question)
 		const runningReply = history?.currentId ? history.messages?.[history.currentId] : null;
-		const interjectDirect =
-			!!chatId &&
-			runningReply?.role === 'assistant' &&
-			!runningReply.done &&
-			isDirectAttachment(file) &&
-			(await acceptsInterjections(chatId, history?.currentId ?? ''));
-		// merge review r4: another chat opened during the check: the file is not attached to it
-		// (a new chat receiving its id is not another chat)
-		if (attachChat && chatId !== attachChat) {
-			toast.info($i18n.t('The chat changed before "{{name}}" was attached. Attach it again.', { name: file.name }));
-			return null;
-		}
-		if (interjectDirect) filesystemUploadMachine = null;
+		const mayInterject =
+			!!chatId && runningReply?.role === 'assistant' && !runningReply.done && isDirectAttachment(file);
+		const uploadCapable = fileUploadCapableModels.length === selectedModelIds.length;
 
-		if (
-			!filesystemUploadMachine &&
-			!interjectDirect &&
-			fileUploadCapableModels.length !== selectedModelIds.length
-		) {
+		if (!filesystemUploadMachine && !mayInterject && !uploadCapable) {
 			toast.error($i18n.t('Model(s) do not support file upload'));
 			return null;
 		}
@@ -1214,7 +1200,26 @@
 			return null;
 		}
 
+		// merge review r7: the placeholder is in the input box before any wait, so a message sent meanwhile
+		// waits for this file instead of leaving it behind
 		files = [...files, fileItem];
+		if (mayInterject) {
+			const interjectDirect = await acceptsInterjections(chatId, history?.currentId ?? '');
+			const dropPlaceholder = () => (files = files.filter((item) => item.itemId !== tempItemId));
+			// merge review r4: another chat opened during the check: the file is not attached to it
+			// (a new chat receiving its id is not another chat)
+			if (attachChat && chatId !== attachChat) {
+				dropPlaceholder();
+				toast.info($i18n.t('The chat changed before "{{name}}" was attached. Attach it again.', { name: file.name }));
+				return null;
+			}
+			if (interjectDirect) filesystemUploadMachine = null;
+			else if (!filesystemUploadMachine && !uploadCapable) {
+				dropPlaceholder();
+				toast.error($i18n.t('Model(s) do not support file upload'));
+				return null;
+			}
+		}
 
 		if (filesystemUploadMachine) {
 			fileItem.type = 'filesystem';

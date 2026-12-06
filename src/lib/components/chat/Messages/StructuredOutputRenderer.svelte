@@ -228,7 +228,7 @@
 		<Image src={displayItem.src} alt={$i18n.t('Generated Image')} />
 	{:else if displayItem.type === 'tool_progress'}
 		<!-- fork -->
-		<div class="tool-progress py-1 text-sm text-gray-500 dark:text-gray-400 break-words line-clamp-3" aria-live="polite">
+		<div class="tool-progress py-1 text-sm text-base-500 dark:text-base-400 break-words line-clamp-3" aria-live="polite">
 			{displayItem.text}
 		</div>
 	{:else if displayItem.type === 'tool_media'}

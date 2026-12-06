@@ -15,8 +15,13 @@ class User:
     id = 'u1'
 
 
+def fresh():
+    for store in (interjections._runs, interjections._returned, interjections._known, interjections._delivered):
+        store.clear()
+
+
 def test_waiting_messages_go_with_the_newest_tool_result(monkeypatch):
-    interjections._runs.clear()
+    fresh()
     run = interjections.start('chat-1', 'reply-1', 'u1')
     interjections.pause(run)
     interjections.add('chat-1', 'reply-1', 'u1', 'use the blue one', [])
@@ -63,7 +68,7 @@ def test_waiting_messages_go_with_the_newest_tool_result(monkeypatch):
 
 
 def test_a_failed_delivery_gives_the_messages_back(monkeypatch):
-    interjections._runs.clear()
+    fresh()
     run = interjections.start('chat-1', 'reply-1', 'u1')
     interjections.pause(run)
     interjections.add('chat-1', 'reply-1', 'u1', 'keep me', [])
@@ -81,7 +86,7 @@ def test_a_failed_delivery_gives_the_messages_back(monkeypatch):
 
 
 def test_a_hidden_preload_result_is_never_the_target(monkeypatch):
-    interjections._runs.clear()
+    fresh()
     run = interjections.start('chat-1', 'reply-1', 'u1')
     interjections.pause(run)
     interjections.add('chat-1', 'reply-1', 'u1', 'hi', [])
@@ -93,3 +98,54 @@ def test_a_hidden_preload_result_is_never_the_target(monkeypatch):
     asyncio.run(middleware.attach_waiting_interjections(None, {}, User(), 'chat-1', 'reply-1', output))
     assert 'interjections' not in output[1]
     assert [i.text for i in interjections.take_for('chat-1', 'reply-1', 'u1')] == ['hi']  # still waiting
+
+
+def test_a_failed_notice_after_the_save_gives_nothing_back(monkeypatch):
+    fresh()
+    run = interjections.start('chat-1', 'reply-1', 'u1')
+    interjections.pause(run)
+    interjections.add('chat-1', 'reply-1', 'u1', 'saved once', [])
+    output = [{'type': 'function_call_output', 'id': 'o1', 'call_id': 'a', 'output': []}]
+    saved = {'output': [dict(output[0])]}
+
+    @asynccontextmanager
+    async def edit(chat_id, message_id):
+        yield saved
+
+    async def build(request, items, metadata, user):
+        return {'text': 'USER: ' + items[0].text, 'images': [], 'display': [{'id': items[0].id}]}
+
+    async def broken_emitter(metadata, *args, **kwargs):
+        raise RuntimeError('socket gone')
+
+    monkeypatch.setattr(middleware.Chats, 'edit_message_output', edit)
+    monkeypatch.setattr(interjections, 'build', build)
+    monkeypatch.setattr(middleware, 'is_saved_chat_id', lambda chat_id: True)
+    monkeypatch.setattr(middleware, 'get_event_emitter', broken_emitter)
+    asyncio.run(middleware.attach_waiting_interjections(None, {}, User(), 'chat-1', 'reply-1', output))
+    assert saved['output'][0]['interjections']  # in the saved reply
+    state = interjections.state('chat-1', 'reply-1', 'u1')
+    assert state['pending'] == [] and state['returned'] == []  # not given back as well
+    assert len(state['delivered']) == 1
+
+
+def test_no_matching_saved_result_gives_them_back(monkeypatch):
+    fresh()
+    run = interjections.start('chat-1', 'reply-1', 'u1')
+    interjections.pause(run)
+    interjections.add('chat-1', 'reply-1', 'u1', 'keep', [])
+    output = [{'type': 'function_call_output', 'id': 'o1', 'call_id': 'a', 'output': []}]
+
+    @asynccontextmanager
+    async def edit(chat_id, message_id):
+        yield {'output': [{'type': 'function_call_output', 'id': 'other', 'call_id': 'z', 'output': []}]}
+
+    async def build(request, items, metadata, user):
+        return {'text': 'x', 'images': [], 'display': [{'id': items[0].id}]}
+
+    monkeypatch.setattr(middleware.Chats, 'edit_message_output', edit)
+    monkeypatch.setattr(interjections, 'build', build)
+    monkeypatch.setattr(middleware, 'is_saved_chat_id', lambda chat_id: True)
+    asyncio.run(middleware.attach_waiting_interjections(None, {}, User(), 'chat-1', 'reply-1', output))
+    assert 'interjections' not in output[0]
+    assert [i.text for i in interjections.take_for('chat-1', 'reply-1', 'u1')] == ['keep']

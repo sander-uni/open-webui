@@ -20,6 +20,10 @@ export type InterjectionState = {
 	pending: InterjectionItem[];
 	/** 0.3.5: not delivered (the reply ended first), kept until the browser acknowledges them */
 	returned?: InterjectionItem[];
+	/** fork on 0.13.5 (merge review r7): the server knows this reply's messages (else it restarted) */
+	known?: boolean;
+	/** fork on 0.13.5 (merge review r7): ids that reached the reply's saved output */
+	delivered?: string[];
 };
 
 export const getInterjectionState = async (

@@ -16,8 +16,8 @@ spec.loader.exec_module(ij)
 
 
 def fresh():
-    ij._runs.clear()
-    ij._returned.clear()
+    for store in (ij._runs, ij._returned, ij._known, ij._delivered):
+        store.clear()
 
 
 def test_early_run_is_taken_over_by_the_reply():
@@ -115,3 +115,41 @@ def test_chat_state_covers_every_reply_of_the_chat():
     assert [(i['text'], i['message_id']) for i in state['returned']] == [('for A', 'replyA')]
     assert [(i['text'], i['message_id']) for i in state['pending']] == [('for B', 'replyB')]
     assert ij.chat_state('c1', 'someone-else') == {'pending': [], 'returned': []}
+
+
+def test_stop_while_a_step_holds_messages_leaves_them_to_that_step():
+    fresh()
+    run = ij.start('c1', 'm1', 'u1')
+    ij.add('c1', 'm1', 'u1', 'held', [])
+    taken = ij.take(run)  # the step is building / saving them
+    ij.add('c1', 'm1', 'u1', 'later', [])
+    ij.end_chat('c1', 'u1')  # Stop
+    state = ij.state('c1', 'm1', 'u1')
+    assert state['accepting'] is True  # still in flight: the browser asks again
+    assert [i['text'] for i in state['pending']] == ['held']
+    assert [i['text'] for i in state['returned']] == ['later']
+    assert ij.add('c1', 'm1', 'u1', 'too late', []) is None  # nothing new is taken
+    ij.put_back('c1', 'm1', 'u1', taken)  # the cancelled step gives it back
+    ij.finish(run)
+    state = ij.state('c1', 'm1', 'u1')
+    assert state['accepting'] is False
+    assert [i['text'] for i in state['returned']] == ['held', 'later']  # in their order
+
+
+def test_the_server_record_knows_delivered_and_taken_back_messages():
+    fresh()
+    run = ij.start('c1', 'm1', 'u1')
+    a = ij.add('c1', 'm1', 'u1', 'a', [])
+    b = ij.add('c1', 'm1', 'u1', 'b', [])
+    taken = ij.take(run)
+    ij.delivered('c1', 'm1', 'u1', taken[:1])
+    ij.put_back('c1', 'm1', 'u1', taken[1:])
+    ij.finish(run)
+    state = ij.state('c1', 'm1', 'u1')
+    assert state['known'] is True and state['delivered'] == [a]
+    assert [i['id'] for i in state['returned']] == [b]
+    ij.ack_returned('c1', 'm1', 'u1', [b])  # taken back into the input box
+    state = ij.state('c1', 'm1', 'u1')
+    assert state['known'] is True and state['returned'] == []  # known, listed nowhere: nothing to restore
+    assert ij.state('c1', 'm1', 'someone-else')['known'] is False
+    assert ij.state('c1', 'unknown-reply', 'u1')['known'] is False

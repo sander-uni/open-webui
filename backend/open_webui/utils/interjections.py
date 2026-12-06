@@ -78,6 +78,8 @@ class Run:
     pending: list = field(default_factory=list)
     paused: bool = False
     since: float = field(default_factory=time.time)
+    # fork on 0.13.5 (merge review r7): taken for a step, not yet delivered or given back
+    in_flight: list = field(default_factory=list)
 
 
 @dataclass
@@ -89,6 +91,10 @@ class Returned:
 
 _runs: dict[tuple[str, str], Run] = {}
 _returned: dict[tuple[str, str], Returned] = {}
+# fork on 0.13.5 (merge review r7): the server is the record of every message of a reply: the ids it was
+# given (user, ids, time) and the ids that reached the model; the browser trusts it whenever it knows the reply
+_known: dict[tuple[str, str], tuple[str, set, float]] = {}
+_delivered: dict[tuple[str, str], set] = {}
 _lock = threading.Lock()
 
 
@@ -100,11 +106,17 @@ def _expire(now: float) -> None:
         del _returned[min(_returned, key=lambda k: _returned[k].at)]
     for key in [k for k, r in _runs.items() if r.paused and now - r.since > PAUSED_TTL_S]:
         _keep_returned(_runs.pop(key), now)
+    for key in [k for k, v in _known.items() if now - v[2] > RETURNED_TTL_S and k not in _runs]:
+        del _known[key]
+        _delivered.pop(key, None)
 
 
-def _keep_returned(run: Run, now: float) -> None:
-    """Undelivered messages of an ended run, for the browser to take back (lock held)."""
+def _keep_returned(run: Run, now: float, with_in_flight: bool = True) -> None:
+    """Undelivered messages of an ended run, for the browser to take back (lock held). In-flight ones only
+    when the step that took them is gone (with_in_flight); else that step delivers them or gives them back."""
     items, run.pending = run.pending, []
+    if with_in_flight:
+        items, run.in_flight = run.in_flight + items, []
     run.accepting = False
     if not items:
         return
@@ -172,7 +184,20 @@ def take(run: Optional[Run]) -> list:
         return []
     with _lock:
         out, run.pending = run.pending, []
+        run.in_flight.extend(out)
     return out
+
+
+def delivered(chat_id: Optional[str], message_id: Optional[str], user_id: str, items: list) -> None:
+    """fork on 0.13.5 (merge review r7): these reached the reply's saved output: no longer in flight."""
+    if not items or not chat_id or not message_id:
+        return
+    ids = {i.id for i in items}
+    with _lock:
+        run = _run_for(chat_id, message_id, user_id)
+        if run is not None:
+            run.in_flight = [i for i in run.in_flight if i.id not in ids]
+        _delivered.setdefault((chat_id, message_id), set()).update(ids)
 
 
 def take_for(chat_id: Optional[str], message_id: Optional[str], user_id: str) -> list:
@@ -184,6 +209,7 @@ def take_for(chat_id: Optional[str], message_id: Optional[str], user_id: str) ->
         if run is None:
             return []
         out, run.pending = run.pending, []
+        run.in_flight.extend(out)
     return out
 
 
@@ -193,7 +219,10 @@ def put_back(chat_id: Optional[str], message_id: Optional[str], user_id: str, it
     if not items or not chat_id or not message_id:
         return
     with _lock:
+        ids = {i.id for i in items}
         run = _run_for(chat_id, message_id, user_id)
+        if run is not None:
+            run.in_flight = [i for i in run.in_flight if i.id not in ids]
         if run is not None and run.accepting:
             have = {i.id for i in run.pending}
             run.pending[:0] = [i for i in items if i.id not in have]
@@ -201,7 +230,7 @@ def put_back(chat_id: Optional[str], message_id: Optional[str], user_id: str, it
         kept = _returned.get((chat_id, message_id))
         if kept is not None and kept.user_id == user_id:
             have = {i.id for i in kept.items}
-            kept.items.extend(i for i in items if i.id not in have)
+            kept.items[:0] = [i for i in items if i.id not in have]  # merge review r7: in their order
             kept.at = time.time()
         else:
             _returned[(chat_id, message_id)] = Returned(user_id, list(items), time.time())
@@ -215,7 +244,7 @@ def chat_state(chat_id: str, user_id: str) -> dict:
         pending, returned = [], []
         for (cid, mid), run in _runs.items():
             if cid == chat_id and run.user_id == user_id:
-                pending.extend({**_item(i), 'message_id': mid} for i in run.pending)
+                pending.extend({**_item(i), 'message_id': mid} for i in run.in_flight + run.pending)
         for (cid, mid), kept in _returned.items():
             if cid == chat_id and kept.user_id == user_id:
                 returned.extend({**_item(i), 'message_id': mid} for i in kept.items)
@@ -228,7 +257,13 @@ def end_chat(chat_id: str, user_id: str) -> None:
     with _lock:
         now = time.time()
         for key in [k for k, r in _runs.items() if k[0] == chat_id and r.user_id == user_id]:
-            _keep_returned(_runs.pop(key), now)
+            run = _runs[key]
+            if run.in_flight:
+                # merge review r7: a step holds some: it delivers them or gives them back; until then they
+                # show as waiting (the browser asks again) and nothing new is taken
+                _keep_returned(run, now, with_in_flight=False)
+            else:
+                _keep_returned(_runs.pop(key), now)
 
 
 def end_message(chat_id: Optional[str], message_id: Optional[str], user_id: str) -> None:
@@ -259,11 +294,17 @@ def state(chat_id: str, message_id: str, user_id: str) -> dict:
         run = _run_for(chat_id, message_id, user_id)
         kept = _returned.get((chat_id, message_id))
         returned = [_item(i) for i in kept.items] if kept is not None and kept.user_id == user_id else []
+        known = _known.get((chat_id, message_id))
+        mine = known is not None and known[0] == user_id
         return {
-            'accepting': bool(run and run.accepting),
+            # merge review r7: messages a step still holds count as waiting, so the browser asks again
+            'accepting': bool(run and (run.accepting or run.in_flight)),
             'paused': bool(run and run.paused),
-            'pending': [_item(i) for i in run.pending] if run else [],
+            'pending': [_item(i) for i in run.in_flight + run.pending] if run else [],
             'returned': returned,
+            # merge review r7: the server knows this reply's messages; one it lists nowhere was taken back
+            'known': mine,
+            'delivered': sorted(_delivered.get((chat_id, message_id), set())) if mine else [],
         }
 
 
@@ -294,6 +335,10 @@ def add(chat_id: str, message_id: str, user_id: str, text: str, files: list) -> 
             return FULL
         item = Interjection(uuid.uuid4().hex[:12], text, list(files or []), time.time())
         run.pending.append(item)
+        known = _known.get((chat_id, message_id))
+        ids = known[1] if known is not None and known[0] == user_id else set()
+        ids.add(item.id)
+        _known[(chat_id, message_id)] = (user_id, ids, time.time())
         return item.id
 
 

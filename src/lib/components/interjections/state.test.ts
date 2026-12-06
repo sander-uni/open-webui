@@ -258,4 +258,21 @@ describe('0.13.5 merge review', () => {
 		const [back] = takeReturned('c5');
 		expect(back.files[0]).toMatchObject({ file: { data: { content: 'PAGE' } }, context: 'full' });
 	});
+
+	it('when the server knows the reply, the browser restores only what the server returns', async () => {
+		vi.stubGlobal('fetch', vi.fn(async () => json({ accepting: false, pending: [], returned: [],
+			known: true, delivered: ['d'] })));
+		pendingInterjections.set({ c: [item('d'), item('acked')] });
+		trackInterjections('c', { messages: { m: { done: true, output: [] } } });
+		await new Promise((r) => setTimeout(r, 20));
+		expect(get(returnedInterjections).c ?? []).toEqual([]);
+		expect(get(pendingInterjections).c ?? []).toEqual([]);
+	});
+
+	it('a server that does not know the reply (restarted) still gets the browser copy back', async () => {
+		vi.stubGlobal('fetch', vi.fn(async () => json({ accepting: false, pending: [], returned: [], known: false })));
+		pendingInterjections.set({ c: [item('lost')] });
+		trackInterjections('c', { messages: { m: { done: true, output: [] } } });
+		await vi.waitFor(() => expect(get(returnedInterjections).c?.map((p) => p.id)).toEqual(['lost']));
+	});
 });

@@ -3347,14 +3347,28 @@ async def attach_waiting_interjections(request, metadata, user, chat_id, message
     if not waiting:
         return
     try:
-        await _attach_block(request, metadata, user, chat_id, message_id, output, target, waiting)
+        saved_output = await _attach_block(request, metadata, user, chat_id, message_id, output, target, waiting)
     except BaseException:
         # merge review r5: not saved into the reply: they wait again (or come back to the browser)
         interjections.put_back(chat_id, message_id, user.id, waiting)
         raise
+    if saved_output is None:  # merge review r7: the saved reply has no such result: never drop them
+        interjections.put_back(chat_id, message_id, user.id, waiting)
+        return
+    interjections.delivered(chat_id, message_id, user.id, waiting)
+    # merge review (Gemini 013): the browser sees them delivered now; r7: after the save, so a cancel or a
+    # failed notice never gives back what the reply already holds
+    try:
+        event_emitter = await get_event_emitter(metadata)
+        if event_emitter:
+            await event_emitter({'type': 'chat:completion', 'data': {'done': False, 'output': saved_output}})
+    except Exception:
+        log.exception('fork: could not tell the browser about delivered interjections')
 
 
-async def _attach_block(request, metadata, user, chat_id, message_id, output, target, waiting) -> None:
+async def _attach_block(request, metadata, user, chat_id, message_id, output, target, waiting):
+    """Saves the block into the reply's result and the in-memory copy; the saved output, or None when the
+    saved reply has no such result (nothing changed then)."""
     block = await interjections.build(request, waiting, metadata, user)
     parts = [
         {'type': 'input_text', 'text': '\n\n' + block['text'], 'interjection': True},
@@ -3381,14 +3395,11 @@ async def _attach_block(request, metadata, user, chat_id, message_id, output, ta
             for item in reversed(saved.get('output') or []):
                 if same(item):
                     add(item)
+                    saved_output = saved.get('output')
                     break
-            saved_output = saved.get('output')
-    add(target)
-    # merge review (Gemini 013): the browser sees them delivered now, not only once the reply streams
     if saved_output is not None:
-        event_emitter = await get_event_emitter(metadata)
-        if event_emitter:
-            await event_emitter({'type': 'chat:completion', 'data': {'done': False, 'output': saved_output}})
+        add(target)
+    return saved_output
 
 
 async def resume_tool_calls(request, form_data, user, model, metadata, message) -> bool:
@@ -4767,14 +4778,28 @@ async def streaming_chat_response_handler(response, ctx):
             interjection_run = None  # fork 0.3.3
             taken_interjections: list = []  # fork on 0.13.5: taken for this step, not yet in `output`
 
-            def give_back_taken() -> None:
+            def give_back_taken(saved_with: list | None = None) -> None:
+                """Taken messages not delivered go back (cancel, error). merge review r7: with saved_with (the
+                output a cancel saves), the ones already in it count as delivered instead."""
+                if interjection_run is None or not taken_interjections:
+                    return
+                run = interjection_run
+                in_output = set()
+                for item in saved_with or []:
+                    for entry in item.get('interjections') or []:
+                        if isinstance(entry, dict) and entry.get('id'):
+                            in_output.add(entry['id'])
+                done = [i for i in taken_interjections if i.id in in_output]
+                back = [i for i in taken_interjections if i.id not in in_output]
+                interjections.delivered(run.chat_id, run.message_id, run.user_id, done)
+                interjections.put_back(run.chat_id, run.message_id, run.user_id, back)
+                taken_interjections.clear()
+
+            def confirm_taken() -> None:
+                """merge review r7: the step's output with them is saved: they reached the reply."""
                 if interjection_run is not None and taken_interjections:
-                    interjections.put_back(
-                        interjection_run.chat_id,
-                        interjection_run.message_id,
-                        interjection_run.user_id,
-                        list(taken_interjections),
-                    )
+                    run = interjection_run
+                    interjections.delivered(run.chat_id, run.message_id, run.user_id, list(taken_interjections))
                     taken_interjections.clear()
 
             last_assistant_message = None
@@ -6382,7 +6407,6 @@ async def streaming_chat_response_handler(response, ctx):
                             }
                         )
 
-                    taken_interjections.clear()  # merge review r6: delivered: they are in `output` now
                     for item in response_tool_calls:
                         if item['call_id'] in result_status_by_call_id:
                             item['status'] = result_status_by_call_id[item['call_id']]
@@ -6392,11 +6416,13 @@ async def streaming_chat_response_handler(response, ctx):
                         await pause_for_tool_approval(
                             metadata['chat_id'], metadata['message_id'], full_output(), form_data, metadata
                         )
+                        confirm_taken()  # merge review r7: saved with the paused output
                         await event_emitter({'type': 'chat:completion', 'data': {'output': full_output()}})
                         interjections.pause(interjection_run)  # fork on 0.13.5: resumed reply delivers them
                         return
 
                     await emit_output()
+                    confirm_taken()  # merge review r7: this step's output (with them) is saved now
                     if final_answer_requested:
                         await emit_message_error(round_error or 'The provider requested tools after tool use stopped.')
                         break
@@ -6895,8 +6921,9 @@ async def streaming_chat_response_handler(response, ctx):
                         if item.get('status') == 'in_progress' or is_running_tool_call:
                             item['status'] = 'incomplete'
 
-                    # fork on 0.13.5 (merge review): waiting messages are given back before the browser asks
-                    give_back_taken()
+                    # fork on 0.13.5 (merge review): waiting messages are given back before the browser asks;
+                    # r7: the ones already in the output this cancel saves count as delivered
+                    give_back_taken(cancelled_output)
                     interjections.finish(interjection_run)
                     await event_emitter({'type': 'chat:tasks:cancel', 'data': {'output': cancelled_output}})
                     if save_to_chat:
