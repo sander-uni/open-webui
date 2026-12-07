@@ -33,6 +33,7 @@ from open_webui.constants import TASKS
 from open_webui.env import (
     BYPASS_MODEL_ACCESS_CONTROL,
     CHAT_RESPONSE_MAX_TOOL_CALL_ITERATIONS,
+    ENABLE_MACHINE_AGENTS_MD,
     CHAT_RESPONSE_STREAM_DELTA_CHUNK_SIZE,
     ENABLE_API_OUTLET_FILTERS,
     ENABLE_CHAT_RESPONSE_BASE64_IMAGE_URL_CONVERSION,
@@ -2869,7 +2870,7 @@ async def process_chat_payload(request, form_data, user, metadata, model):
                 log.exception(e)
                 raise HTTPException(status_code=503, detail=f'Machine unavailable: {e}') from e
 
-        if machine_id and machine_capability:
+        if machine_id and machine_capability and ENABLE_MACHINE_AGENTS_MD:
             from open_webui.utils.machines import add_machine_agents_md, get_machine_agents_md
 
             agents_md = await get_machine_agents_md(request, user, metadata, extra_params)

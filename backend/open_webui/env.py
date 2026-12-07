@@ -1081,6 +1081,10 @@ else:
         CHAT_RESPONSE_STREAM_DELTA_CHUNK_SIZE = 1
 
 
+# Fork: load the terminal's ~/AGENTS.md and the chat folder's AGENTS.md / CLAUDE.md into every machine chat turn.
+# Off by default here: the owner's own setup decides how AGENTS.md reaches the model (system prompt + context proxy).
+ENABLE_MACHINE_AGENTS_MD = os.getenv('ENABLE_MACHINE_AGENTS_MD', 'False').lower() == 'true'
+
 # Maximum tool-call iterations per chat response. Set to -1 for unlimited.
 # The old CHAT_RESPONSE_MAX_TOOL_CALL_RETRIES name is accepted as a fallback.
 CHAT_RESPONSE_MAX_TOOL_CALL_ITERATIONS = os.getenv(
