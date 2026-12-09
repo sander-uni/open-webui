@@ -975,13 +975,23 @@
 		!chatLoading &&
 		(panelSetUp.entry !== viewEntry || panelSetUp.machine !== filesMachine)
 	) {
+		const arrived = panelSetUp.entry !== viewEntry;
 		panelSetUp = { entry: viewEntry, machine: filesMachine };
+		const hasTabs = tabs.tabs.some((tab) => tab.id !== mainChatTabId);
 		// Every chat sets up its own panel on arrival instead of keeping the last chat's: its own
 		// tabs as they were, else its machine's Files, else (no machine, e.g. an older chat) no
-		// panel, never an empty one. Runs again when the chat's machine becomes available or changes.
-		if (tabs.tabs.some((tab) => tab.id !== mainChatTabId)) showTabs.set(true);
-		else if (filesMachine) openFiles(filesMachine);
-		else showTabs.set(false);
+		// panel, never an empty one. A machine becoming usable later opens it too; a machine going
+		// away changes nothing. A pending open request (comments, side chat) is left to its handler.
+		if (typeof $showTabs !== 'boolean' && $showTabs) {
+			// handled by the request's own block
+		} else if (arrived) {
+			if (hasTabs) showTabs.set(true);
+			else if (filesMachine) openFiles(filesMachine);
+			else showTabs.set(false);
+		} else if (filesMachine) {
+			if (hasTabs) showTabs.set(true);
+			else openFiles(filesMachine);
+		}
 	}
 	// An open panel left with nothing to show (e.g. a late restore replaced its tabs) gets Files back.
 	// Closing the last tab hides the panel in the same step, so this never undoes the owner's close.
