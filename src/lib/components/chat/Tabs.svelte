@@ -114,6 +114,7 @@
 	import Drawer from '../common/Drawer.svelte';
 	import MobileSwipePanel from '../common/MobileSwipePanel.svelte';
 	import ResizableSidePanel from '../common/ResizableSidePanel.svelte';
+	import { classicPanel } from '$lib/utils/classicPanel';
 	import GitBar from './Tabs/GitBar.svelte';
 	import Artifacts from './Artifacts.svelte';
 	import Embeds from './Tabs/Embeds.svelte';
@@ -224,8 +225,7 @@
 	// Fork (classic panel): on large screens the chat keeps its own title bar and the tabs open
 	// in a docked side panel (300 px by default, width remembered) instead of full-width tabs
 	// with the chat as one of them. Files open inside the Files tab, and Files opens by itself
-	// when a machine is selected. `false` restores upstream's full-width tabs.
-	const classicPanel = true;
+	// when a machine is selected. The flag lives in $lib/utils/classicPanel.
 	$: fullWidth = isLargeScreen && !classicPanel;
 	/** Classic panel in effect: phones (< 768 px) keep upstream's drawer and file tabs. */
 	$: classicLayout = classicPanel && isLargeScreen;

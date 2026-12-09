@@ -208,6 +208,7 @@
 		machineIdOf,
 		metaMachineIdOf
 	} from '$lib/utils/machines';
+	import { classicPanel } from '$lib/utils/classicPanel';
 
 	export let chatIdProp = '';
 	export let initialPage = '';
@@ -3569,7 +3570,10 @@
 					if (signal.aborted) return;
 					machines.set(servers);
 				}
-				const machineId = machineIdOf(chatContent);
+				// Fork (classic panel): as before 0.13, a chat with no machine of its own keeps the last pick.
+				const machineId =
+					machineIdOf(chatContent) ??
+					(classicPanel ? (localStorage.selectedMachineId ?? undefined) : undefined);
 				const previousEnvironment = getAgentEnvironment();
 				let agentModels: Promise<void> | null = null;
 				// A machine missing from the list may only be unreachable for now.
