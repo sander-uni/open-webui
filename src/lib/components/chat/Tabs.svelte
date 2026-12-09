@@ -1001,7 +1001,7 @@
 		viewReady &&
 		viewEntry &&
 		!chatLoading &&
-		$showTabs &&
+		$showTabs === true &&
 		!renderedTabs.tabs.length
 	)
 		openFiles(filesMachine);
