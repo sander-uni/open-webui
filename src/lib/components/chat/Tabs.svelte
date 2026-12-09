@@ -941,24 +941,6 @@
 		pendingFileOpens = rest;
 		if (!stale) void view.openPath!(request.path, request.page ?? null);
 	}
-	/** Fork (classic panel): the chat views whose Files tab was opened for a machine, so it opens once per chat. */
-	const autoOpenedFiles = new WeakMap<ChatViewEntry, string>();
-	$: if (
-		classicLayout &&
-		isMounted &&
-		viewReady &&
-		viewEntry &&
-		!chatLoading &&
-		supportsMachineFiles &&
-		$selectedMachineId &&
-		isMachineReachable($selectedMachineId) &&
-		autoOpenedFiles.get(viewEntry) !== $selectedMachineId
-	) {
-		autoOpenedFiles.set(viewEntry, $selectedMachineId);
-		// A chat that already has panel tabs shows them as they were; Files opens only into an empty panel.
-		if (tabs.tabs.some((tab) => tab.id !== mainChatTabId)) showTabs.set(true);
-		else openFiles($selectedMachineId);
-	}
 	/** Fork (classic panel): chat views whose file tabs from full-width mode were folded away. */
 	const foldedFileTabs = new WeakSet<ChatViewEntry>();
 	$: if (classicLayout && isMounted && viewReady && viewEntry && !foldedFileTabs.has(viewEntry)) {
@@ -978,6 +960,41 @@
 			changeChatView(entry, { ...entry.state, panels: tabs });
 		}
 	}
+	/** Fork (classic panel): the machine whose Files this chat view can show ('' = none). */
+	$: filesMachine =
+		classicLayout && supportsMachineFiles && $selectedMachineId && isMachineReachable($selectedMachineId)
+			? $selectedMachineId
+			: '';
+	/** Fork (classic panel): the chat view and machine the panel was last set up for. */
+	let panelSetUp: { entry: ChatViewEntry | null; machine: string } = { entry: null, machine: '' };
+	$: if (
+		classicLayout &&
+		isMounted &&
+		viewReady &&
+		viewEntry &&
+		!chatLoading &&
+		(panelSetUp.entry !== viewEntry || panelSetUp.machine !== filesMachine)
+	) {
+		panelSetUp = { entry: viewEntry, machine: filesMachine };
+		// Every chat sets up its own panel on arrival instead of keeping the last chat's: its own
+		// tabs as they were, else its machine's Files, else (no machine, e.g. an older chat) no
+		// panel, never an empty one. Runs again when the chat's machine becomes available or changes.
+		if (tabs.tabs.some((tab) => tab.id !== mainChatTabId)) showTabs.set(true);
+		else if (filesMachine) openFiles(filesMachine);
+		else showTabs.set(false);
+	}
+	// An open panel left with nothing to show (e.g. a late restore replaced its tabs) gets Files back.
+	// Closing the last tab hides the panel in the same step, so this never undoes the owner's close.
+	$: if (
+		filesMachine &&
+		isMounted &&
+		viewReady &&
+		viewEntry &&
+		!chatLoading &&
+		$showTabs &&
+		!renderedTabs.tabs.length
+	)
+		openFiles(filesMachine);
 	const openFile = (
 		path: string,
 		machineId: string,
