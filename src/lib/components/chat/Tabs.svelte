@@ -113,6 +113,7 @@
 	import CallPanel from './MessageInput/CallPanel.svelte';
 	import Drawer from '../common/Drawer.svelte';
 	import MobileSwipePanel from '../common/MobileSwipePanel.svelte';
+	import ResizableSidePanel from '../common/ResizableSidePanel.svelte';
 	import GitBar from './Tabs/GitBar.svelte';
 	import Artifacts from './Artifacts.svelte';
 	import Embeds from './Tabs/Embeds.svelte';
@@ -220,8 +221,13 @@
 	export let onRenameMainTab: (() => void) | null = null;
 	export let tabActions: import('svelte').Snippet | undefined = undefined;
 	export let tabBarActions: import('svelte').Snippet | undefined = undefined;
-	$: fullWidth = isLargeScreen;
-	$: panelVisible = isLargeScreen || !!$showTabs;
+	// Fork (classic panel): on large screens the chat keeps its own title bar and the tabs open
+	// in a docked side panel (300 px by default, width remembered) instead of full-width tabs
+	// with the chat as one of them. Files open inside the Files tab, and Files opens by itself
+	// when a machine is selected. `false` restores upstream's full-width tabs.
+	const classicPanel = true;
+	$: fullWidth = isLargeScreen && !classicPanel;
+	$: panelVisible = fullWidth || !!$showTabs;
 
 	let isLargeScreen = false;
 	let isDragging = false;
@@ -600,6 +606,7 @@
 			refreshDirectory?: () => unknown;
 			revealPage?: (page: number | null) => void;
 			captureView?: () => any;
+			openPath?: (path: string, page: number | null) => Promise<void>;
 		}
 	> = {};
 	let dirtyFiles: Record<string, boolean> = {};
@@ -900,6 +907,7 @@
 		if (!existing && machineContext?.machineId === machineId)
 			directory ??= machineContext.currentDirectory || undefined;
 		const id = existing?.id ?? uuidv4();
+		if (!viewReady || !viewEntry) return;
 		openPanel({
 			id,
 			kind: 'files',
@@ -915,7 +923,34 @@
 			view.captureView()?.directory?.replace(/\/+$/, '') !== directory.replace(/\/+$/, '')
 		)
 			void view.browseDirectory(directory);
+		return id;
 	};
+	/** Fork (classic panel): files waiting for their Files tab's view to mount, by tab id. */
+	let pendingFileOpens: Record<string, { path: string; page?: number | null }> = {};
+	$: for (const [id, request] of Object.entries(pendingFileOpens)) {
+		const view = fileViews[id];
+		if (!view?.openPath) continue;
+		const { [id]: _, ...rest } = pendingFileOpens;
+		pendingFileOpens = rest;
+		void view.openPath(request.path, request.page ?? null);
+	}
+	/** Fork (classic panel): the chat views whose Files tab was opened for a machine, so it opens once per chat. */
+	const autoOpenedFiles = new WeakMap<ChatViewEntry, string>();
+	$: if (
+		classicPanel &&
+		isLargeScreen &&
+		isMounted &&
+		viewReady &&
+		viewEntry &&
+		!chatLoading &&
+		supportsMachineFiles &&
+		$selectedMachineId &&
+		isMachineReachable($selectedMachineId) &&
+		autoOpenedFiles.get(viewEntry) !== $selectedMachineId
+	) {
+		autoOpenedFiles.set(viewEntry, $selectedMachineId);
+		openFiles($selectedMachineId);
+	}
 	const openFile = (
 		path: string,
 		machineId: string,
@@ -929,6 +964,12 @@
 		});
 		const pinnedModel = target?.context.modelId ?? null;
 		path = path.replace(/\\/g, '/').replace(/\/{2,}/g, '/');
+		if (classicPanel) {
+			// Fork (classic panel): the file opens inside the machine's Files tab, not in a tab of its own.
+			const filesId = openFiles(machineId, undefined, false, sourceModelId);
+			if (filesId) pendingFileOpens = { ...pendingFileOpens, [filesId]: { path, page } };
+			return;
+		}
 		const id =
 			tabs.tabs.find(
 				(tab) =>
@@ -1373,7 +1414,7 @@
 				}
 				if (
 					!tabs.tabs.length ||
-					(!isLargeScreen && tabs.tabs.every((tab) => tab.id === mainChatTabId))
+					(!fullWidth && tabs.tabs.every((tab) => tab.id === mainChatTabId))
 				)
 					showTabs.set(false);
 				await tick();
@@ -1794,7 +1835,7 @@
 		isMounted &&
 		viewReady &&
 		!chatLoading &&
-		!isLargeScreen &&
+		!fullWidth &&
 		$showTabs === true &&
 		tabs.tabs.every((tab) => tab.id === mainChatTabId)
 	) {
@@ -1899,7 +1940,7 @@
 		});
 		document.addEventListener('keydown', handleWorkspaceShortcut, true);
 		const unsubscribeVisibility = showTabs.subscribe((visible) => {
-			if (!isLargeScreen && !visible && panelTarget) releasePanel(panelTarget);
+			if (!fullWidth && !visible && panelTarget) releasePanel(panelTarget);
 		});
 		const mediaQuery = window.matchMedia('(min-width: 768px)');
 		mediaQuery.addEventListener('change', handleMediaQuery);
@@ -2494,8 +2535,10 @@
 										active={panelVisible && visibleTabIds.has(tab.id)}
 										manageFileRequests={false}
 										showTerminalDock={tab.kind === 'files'}
-										onOpenFile={(path, page) =>
-											openFile(path, tab.machineId!, page, fileTarget?.context.modelId)}
+										onOpenFile={classicPanel && tab.kind === 'files'
+											? null
+											: (path, page) =>
+													openFile(path, tab.machineId!, page, fileTarget?.context.modelId)}
 										onBrowseDirectory={(path) =>
 											openFiles(tab.machineId, path, false, fileTarget?.context.modelId)}
 										{onAskFile}
@@ -2826,6 +2869,18 @@
 {:else if fullWidth}
 	<!-- Keep the mounted panel in the main chat's layout container. -->
 	<div use:preservePanel bind:this={panelTarget} class="contents"></div>
+{:else}
+	<!-- Fork (classic panel): the tabs dock beside the chat, like the side panel before 0.13. -->
+	<ResizableSidePanel
+		open={!!$showTabs}
+		width={300}
+		minWidth={260}
+		minSiblingWidth={360}
+		storageKey="chatTabsPanelWidth"
+		className="h-full z-10 bg-base-0 dark:bg-base-900"
+	>
+		<div use:preservePanel bind:this={panelTarget} class="h-full flex flex-col"></div>
+	</ResizableSidePanel>
 {/if}
 
 <style>

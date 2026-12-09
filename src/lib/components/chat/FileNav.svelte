@@ -273,6 +273,39 @@
 	export const requestClose = () => protectBuffer();
 	export const hasUnsavedChanges = () => dirty || saving;
 	export const browseDirectory = (path: string) => loadDir(path);
+	/** The first folder load after mount; openPath waits for it so the two loads cannot race. */
+	let initialLoad: Promise<void> | null = null;
+	/** Opens `filePath` in this view: its folder, then the file (Fork: classic panel). */
+	export const openPath = async (filePath: string, targetPage: unknown = null) => {
+		await initialLoad?.catch(() => {});
+		if (disposed) return;
+		filePath = normalizePath(filePath);
+		if (!isInsideFileRoot(filePath)) {
+			await loadDir(fileRoot?.path ?? '/');
+			return;
+		}
+
+		const lastSlash = filePath.lastIndexOf('/');
+		const dir = lastSlash > 0 ? filePath.substring(0, lastSlash + 1) : '/';
+		const fileName = filePath.substring(lastSlash + 1);
+
+		// Always reload directory to ensure entries are fresh
+		if (!(await protectBuffer())) return;
+		const selector = effectiveMachineId,
+			session = chatId;
+		await loadDir(dir);
+		if (selector !== effectiveMachineId || session !== chatId || currentPath !== dir || dirty)
+			return;
+		await tick();
+
+		const entry = entries.find((e) => e.name === fileName);
+		if (entry) {
+			await openEntry(entry, { page: targetPage });
+		} else {
+			// File may not be in listing; open it directly
+			await openEntry({ name: fileName, type: 'file', size: 0 }, { page: targetPage });
+		}
+	};
 	export const refreshDirectory = () => !selectedFile && refreshBrowser();
 	export const revealPage = (page: number | null) => {
 		documentTargetPage = normalizeDocumentTargetPage(page);
@@ -2297,34 +2330,10 @@
 				return;
 			handledDisplayFile = true;
 			showFileNavPath.set(null);
-			let filePath = typeof request === 'string' ? request : request.path;
-			const targetPage = typeof request === 'string' ? null : request.page;
-			filePath = normalizePath(filePath);
-			if (!isInsideFileRoot(filePath)) {
-				await loadDir(fileRoot?.path ?? '/');
-				return;
-			}
-
-			const lastSlash = filePath.lastIndexOf('/');
-			const dir = lastSlash > 0 ? filePath.substring(0, lastSlash + 1) : '/';
-			const fileName = filePath.substring(lastSlash + 1);
-
-			// Always reload directory to ensure entries are fresh
-			if (!(await protectBuffer())) return;
-			const selector = effectiveMachineId,
-				session = chatId;
-			await loadDir(dir);
-			if (selector !== effectiveMachineId || session !== chatId || currentPath !== dir || dirty)
-				return;
-			await tick();
-
-			const entry = entries.find((e) => e.name === fileName);
-			if (entry) {
-				await openEntry(entry, { page: targetPage });
-			} else {
-				// File may not be in listing; open it directly
-				await openEntry({ name: fileName, type: 'file', size: 0 }, { page: targetPage });
-			}
+			await openPath(
+				typeof request === 'string' ? request : request.path,
+				typeof request === 'string' ? null : request.page
+			);
 		});
 
 		const unsubFileNavDir = showFileNavDir.subscribe(async (filePath) => {
@@ -2362,7 +2371,7 @@
 		if (!handledDisplayFile && machine) {
 			loading = true;
 
-			void (async () => {
+			initialLoad = (async () => {
 				const serverCwd = await getCwd(machine);
 				if (disposed) return;
 				const serverPath = applyCwd(serverCwd);
