@@ -3570,10 +3570,18 @@
 					if (signal.aborted) return;
 					machines.set(servers);
 				}
-				// Fork (classic panel): as before 0.13, a chat with no machine of its own keeps the last pick.
+				// Fork (classic panel): as before 0.13, a chat with no machine of its own keeps the last pick
+				// (one on/off for all chats, like the old global terminal); only a machine that still exists
+				// and is not per-chat, so a removed or chat-scoped one is never applied to older chats.
+				const lastPick: string | undefined = localStorage.selectedMachineId || undefined;
 				const machineId =
 					machineIdOf(chatContent) ??
-					(classicPanel ? (localStorage.selectedMachineId ?? undefined) : undefined);
+					(classicPanel &&
+					lastPick &&
+					isMachineAvailable(lastPick) &&
+					!isPerChatMachine(lastPick)
+						? lastPick
+						: undefined);
 				const previousEnvironment = getAgentEnvironment();
 				let agentModels: Promise<void> | null = null;
 				// A machine missing from the list may only be unreachable for now.
