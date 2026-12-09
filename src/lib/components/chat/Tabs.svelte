@@ -1146,6 +1146,8 @@
 		)
 			return null;
 		if (!internal && event.target.closest('[data-composer-id]')) return null;
+		// Fork (classic panel): the docked panel shows one strip, so dragging a tab only reorders it.
+		if (internal && classicLayout) return null;
 		const group = event.target.closest<HTMLElement>('[data-panel-group]');
 		const panel = event.target.closest('#controls-container');
 		const main = !group && !panel;
@@ -1567,10 +1569,14 @@
 			tabs = moveTab(tabs, id, index);
 			return;
 		}
+		const shownActive = renderedTabs.activeId;
 		const merged = setSplitTabs(tabs, false);
 		const ids = merged.groups[0].tabIds;
 		const target = ids.filter((tabId) => tabId !== mainChatTabId)[index];
-		if (target !== undefined) tabs = moveTab(merged, id, ids.indexOf(target));
+		if (target === undefined) return;
+		const moved = moveTab(merged, id, ids.indexOf(target));
+		// Keep the tab the panel showed in front; merging groups could change the fallback pick.
+		tabs = shownActive ? activateTab(moved, shownActive) : moved;
 	};
 	const navigateTabs = async (event: KeyboardEvent) => {
 		if (!(event.target instanceof HTMLElement) || event.target.getAttribute('role') !== 'tab')
