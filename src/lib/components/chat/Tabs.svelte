@@ -964,12 +964,18 @@
 	$: if (classicLayout && isMounted && viewReady && viewEntry && !foldedFileTabs.has(viewEntry)) {
 		foldedFileTabs.add(viewEntry);
 		// Saved file tabs (from before the classic panel) close unless they hold unsaved edits.
+		const entry = viewEntry;
 		const stale = tabs.tabs.filter(
-			(tab) => tab.kind === 'file' && !tab.untitled && !viewEntry.drafts.get(tab.id)?.dirty
+			(tab) =>
+				tab.kind === 'file' &&
+				!tab.untitled &&
+				!entry.drafts.get(tab.id)?.dirty &&
+				!dirtyFiles[tab.id] &&
+				!fileViews[tab.id]?.hasUnsavedChanges()
 		);
 		if (stale.length) {
 			tabs = stale.reduce((state, tab) => removeTab(state, tab.id), tabs);
-			changeChatView(viewEntry, { ...viewEntry.state, panels: tabs });
+			changeChatView(entry, { ...entry.state, panels: tabs });
 		}
 	}
 	const openFile = (
@@ -1535,7 +1541,7 @@
 					tabs = touchTarget.edge
 						? splitTab(tabs, id, touchTarget.groupId, touchTarget.edge)
 						: moveTabToGroup(tabs, id, touchTarget.groupId);
-				} else if (!isTabDropHandled && !cancelled) tabs = moveTab(tabs, id, order.indexOf(id));
+				} else if (!isTabDropHandled && !cancelled) moveShownTab(id, order.indexOf(id));
 				const drop = pendingTabDrop;
 				pendingTabDrop = null;
 				drop?.();
@@ -1555,6 +1561,17 @@
 			}
 		};
 	};
+	/** Moves `id` to `index` in the tab strip as shown (Fork: the docked panel shows one merged, chat-less strip). */
+	const moveShownTab = (id: string, index: number) => {
+		if (fullWidth) {
+			tabs = moveTab(tabs, id, index);
+			return;
+		}
+		const merged = setSplitTabs(tabs, false);
+		const ids = merged.groups[0].tabIds;
+		const target = ids.filter((tabId) => tabId !== mainChatTabId)[index];
+		if (target !== undefined) tabs = moveTab(merged, id, ids.indexOf(target));
+	};
 	const navigateTabs = async (event: KeyboardEvent) => {
 		if (!(event.target instanceof HTMLElement) || event.target.getAttribute('role') !== 'tab')
 			return;
@@ -1562,10 +1579,12 @@
 		const index = group.tabIds.indexOf(renderedTabs.activeId);
 		if (event.altKey && event.shiftKey && ['ArrowLeft', 'ArrowRight'].includes(event.key)) {
 			event.preventDefault();
-			const tabIndex = groupByTabId[tabs.activeId].tabIds.indexOf(tabs.activeId);
-			tabs = moveTab(tabs, tabs.activeId, tabIndex + (event.key === 'ArrowLeft' ? -1 : 1));
+			const id = renderedTabs.activeId;
+			const tabIndex = groupByTabId[id]?.tabIds.indexOf(id) ?? -1;
+			if (tabIndex < 0) return;
+			moveShownTab(id, tabIndex + (event.key === 'ArrowLeft' ? -1 : 1));
 			await tick();
-			document.getElementById(toTabDomId(tabs.activeId))?.focus();
+			document.getElementById(toTabDomId(id))?.focus();
 			return;
 		}
 		let next = index;
@@ -2355,7 +2374,7 @@
 									sourceChat.showMessage(node.data.message, true);
 									return;
 								}
-								if (!visibleTabIds.has(mainChatTabId)) focusMainChat();
+								if (!classicLayout && !visibleTabIds.has(mainChatTabId)) focusMainChat();
 								showMessage(node.data.message, true);
 							}}
 						/>
