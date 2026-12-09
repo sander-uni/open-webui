@@ -1576,7 +1576,15 @@
 		if (target === undefined) return;
 		const moved = moveTab(merged, id, ids.indexOf(target));
 		// Keep the tab the panel showed in front; merging groups could change the fallback pick.
-		tabs = shownActive ? activateTab(moved, shownActive) : moved;
+		// With the main chat active (it owns the URL and title), the shown tab is the history's last
+		// entry, which is what the panel shows; activating it would move the URL to that tab.
+		if (!shownActive) tabs = moved;
+		else if (moved.activeId === mainChatTabId)
+			tabs = {
+				...moved,
+				history: [...moved.history.filter((entry) => entry !== shownActive), shownActive]
+			};
+		else tabs = activateTab(moved, shownActive);
 	};
 	const navigateTabs = async (event: KeyboardEvent) => {
 		if (!(event.target instanceof HTMLElement) || event.target.getAttribute('role') !== 'tab')
