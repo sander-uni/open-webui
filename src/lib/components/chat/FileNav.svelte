@@ -277,8 +277,11 @@
 	let initialLoad: Promise<void> | null = null;
 	/** Opens `filePath` in this view: its folder, then the file (Fork: classic panel). */
 	export const openPath = async (filePath: string, targetPage: unknown = null) => {
+		const owner = machineId,
+			ownerChat = chatId;
 		await initialLoad?.catch(() => {});
-		if (disposed) return;
+		// The request belongs to the machine and chat it was made for.
+		if (disposed || machineId !== owner || chatId !== ownerChat) return;
 		filePath = normalizePath(filePath);
 		if (!isInsideFileRoot(filePath)) {
 			await loadDir(fileRoot?.path ?? '/');
@@ -2396,6 +2399,25 @@
 					await loadDir(initialView?.directory ?? initialDirectory ?? savedPath, {
 						restoreTree: true
 					});
+					// Fork (classic panel): a Files view can show a file; reopen it so restoreView
+					// finds it and puts back its unsaved edits.
+					const shown = initialView?.selectedFile;
+					const slash = typeof shown === 'string' ? shown.lastIndexOf('/') : -1;
+					if (
+						!onOpenFile &&
+						!disposed &&
+						slash >= 0 &&
+						asDirectoryPath(shown.slice(0, slash + 1)) === asDirectoryPath(currentPath)
+					) {
+						const name = shown.slice(slash + 1);
+						await openEntry(
+							entries.find((entry) => entry.name === name) ?? {
+								name,
+								type: 'file',
+								writable: currentWritable
+							}
+						);
+					}
 				}
 				await restoreView();
 			})();

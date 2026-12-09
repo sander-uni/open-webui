@@ -227,6 +227,8 @@
 	// when a machine is selected. `false` restores upstream's full-width tabs.
 	const classicPanel = true;
 	$: fullWidth = isLargeScreen && !classicPanel;
+	/** Classic panel in effect: phones (< 768 px) keep upstream's drawer and file tabs. */
+	$: classicLayout = classicPanel && isLargeScreen;
 	$: panelVisible = fullWidth || !!$showTabs;
 
 	let isLargeScreen = false;
@@ -926,19 +928,23 @@
 		return id;
 	};
 	/** Fork (classic panel): files waiting for their Files tab's view to mount, by tab id. */
-	let pendingFileOpens: Record<string, { path: string; page?: number | null }> = {};
+	let pendingFileOpens: Record<
+		string,
+		{ path: string; page?: number | null; view: ChatViewEntry }
+	> = {};
 	$: for (const [id, request] of Object.entries(pendingFileOpens)) {
+		// A request for another chat view or a closed tab is dropped, never opened later.
+		const stale = request.view !== viewEntry || !tabs.tabs.some((tab) => tab.id === id);
 		const view = fileViews[id];
-		if (!view?.openPath) continue;
+		if (!stale && !view?.openPath) continue;
 		const { [id]: _, ...rest } = pendingFileOpens;
 		pendingFileOpens = rest;
-		void view.openPath(request.path, request.page ?? null);
+		if (!stale) void view.openPath!(request.path, request.page ?? null);
 	}
 	/** Fork (classic panel): the chat views whose Files tab was opened for a machine, so it opens once per chat. */
 	const autoOpenedFiles = new WeakMap<ChatViewEntry, string>();
 	$: if (
-		classicPanel &&
-		isLargeScreen &&
+		classicLayout &&
 		isMounted &&
 		viewReady &&
 		viewEntry &&
@@ -949,7 +955,22 @@
 		autoOpenedFiles.get(viewEntry) !== $selectedMachineId
 	) {
 		autoOpenedFiles.set(viewEntry, $selectedMachineId);
-		openFiles($selectedMachineId);
+		// A chat that already has panel tabs shows them as they were; Files opens only into an empty panel.
+		if (tabs.tabs.some((tab) => tab.id !== mainChatTabId)) showTabs.set(true);
+		else openFiles($selectedMachineId);
+	}
+	/** Fork (classic panel): chat views whose file tabs from full-width mode were folded away. */
+	const foldedFileTabs = new WeakSet<ChatViewEntry>();
+	$: if (classicLayout && isMounted && viewReady && viewEntry && !foldedFileTabs.has(viewEntry)) {
+		foldedFileTabs.add(viewEntry);
+		// Saved file tabs (from before the classic panel) close unless they hold unsaved edits.
+		const stale = tabs.tabs.filter(
+			(tab) => tab.kind === 'file' && !tab.untitled && !viewEntry.drafts.get(tab.id)?.dirty
+		);
+		if (stale.length) {
+			tabs = stale.reduce((state, tab) => removeTab(state, tab.id), tabs);
+			changeChatView(viewEntry, { ...viewEntry.state, panels: tabs });
+		}
 	}
 	const openFile = (
 		path: string,
@@ -964,10 +985,11 @@
 		});
 		const pinnedModel = target?.context.modelId ?? null;
 		path = path.replace(/\\/g, '/').replace(/\/{2,}/g, '/');
-		if (classicPanel) {
+		if (classicLayout) {
 			// Fork (classic panel): the file opens inside the machine's Files tab, not in a tab of its own.
 			const filesId = openFiles(machineId, undefined, false, sourceModelId);
-			if (filesId) pendingFileOpens = { ...pendingFileOpens, [filesId]: { path, page } };
+			if (filesId && viewEntry)
+				pendingFileOpens = { ...pendingFileOpens, [filesId]: { path, page, view: viewEntry } };
 			return;
 		}
 		const id =
@@ -1143,7 +1165,7 @@
 		}
 		const edge = edges.sort((a, b) => a.distance - b.distance)[0]?.edge ?? null;
 		if (main && !edge) {
-			if (!$showTabs && isLargeScreen) return null;
+			if (!$showTabs && fullWidth) return null;
 			if (internal || event.clientX < rect.right - rect.width * 0.3) return null;
 			return {
 				groupId: tabs.activeGroupId,
@@ -1536,8 +1558,8 @@
 	const navigateTabs = async (event: KeyboardEvent) => {
 		if (!(event.target instanceof HTMLElement) || event.target.getAttribute('role') !== 'tab')
 			return;
-		const group = tabs.groups.find((group) => group.id === tabs.activeGroupId)!;
-		const index = group.tabIds.indexOf(tabs.activeId);
+		const group = renderedTabs.groups.find((group) => group.id === renderedTabs.activeGroupId)!;
+		const index = group.tabIds.indexOf(renderedTabs.activeId);
 		if (event.altKey && event.shiftKey && ['ArrowLeft', 'ArrowRight'].includes(event.key)) {
 			event.preventDefault();
 			const tabIndex = groupByTabId[tabs.activeId].tabIds.indexOf(tabs.activeId);
@@ -1736,14 +1758,16 @@
 					action = () => openBrowser();
 				break;
 			case Shortcut.CLOSE_TAB:
-				if (panelVisible && tabs.activeId)
+				if (panelVisible && renderedTabs.activeId)
 					action = () => {
-						void closeTab(tabs.activeId);
+						void closeTab(renderedTabs.activeId);
 					};
 				break;
 			case Shortcut.NEXT_TAB:
 			case Shortcut.PREVIOUS_TAB: {
-				const group = tabs.groups.find((group) => group.id === tabs.activeGroupId);
+				const group = renderedTabs.groups.find(
+					(group) => group.id === renderedTabs.activeGroupId
+				);
 				if (!panelVisible || !group || group.tabIds.length < 2) break;
 				const index = group.tabIds.indexOf(group.activeId);
 				const direction = shortcut === Shortcut.NEXT_TAB ? 1 : -1;
@@ -1967,7 +1991,7 @@
 			unsubscribeVisibility();
 			isDestroyed = true;
 			isMounted = false;
-			if (!isLargeScreen) {
+			if (!fullWidth) {
 				showTabs.set(false);
 			}
 			mediaQuery.removeEventListener('change', handleMediaQuery);
@@ -2535,7 +2559,7 @@
 										active={panelVisible && visibleTabIds.has(tab.id)}
 										manageFileRequests={false}
 										showTerminalDock={tab.kind === 'files'}
-										onOpenFile={classicPanel && tab.kind === 'files'
+										onOpenFile={classicLayout && tab.kind === 'files'
 											? null
 											: (path, page) =>
 													openFile(path, tab.machineId!, page, fileTarget?.context.modelId)}
@@ -2577,7 +2601,7 @@
 			</div>
 		{/each}
 		<!-- The mobile drawer hides the main chat tab, so count what it actually shows. -->
-		{#if viewReady && !chatLoading && !viewError && !renderedTabs.tabs.length && (canOpenNewTab || !isLargeScreen)}<div
+		{#if viewReady && !chatLoading && !viewError && !renderedTabs.tabs.length && (canOpenNewTab || !fullWidth)}<div
 				class="flex h-full items-center justify-center p-3 text-center text-xs text-base-500 dark:text-base-400"
 			>
 				{canOpenNewTab ? $i18n.t('Open a tab using the + menu.') : $i18n.t('No open tabs')}
@@ -2827,7 +2851,7 @@
 				{@render tabBarActions?.()}
 			</div>
 		{/if}
-		{#if !fullWidth && (!isLargeScreen || group.id === tabs.groups[0].id)}
+		{#if !fullWidth}
 			<button
 				type="button"
 				class="flex items-center justify-center w-7 h-7 rounded-lg text-base-400 hover:text-base-600 dark:hover:text-base-300 transition-colors duration-100 shrink-0"
