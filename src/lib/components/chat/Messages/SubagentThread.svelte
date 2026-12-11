@@ -218,7 +218,7 @@
 		<span dir="auto" class="min-w-0 flex-1 truncate text-base-400 dark:text-base-500">{activityText}</span>
 		{#if steps}
 			<span class="hidden shrink-0 text-xs tabular-nums text-base-400 dark:text-base-500 sm:inline"
-				>{$i18n.t('{{COUNT}} steps', { COUNT: steps })}</span
+				>{steps === 1 ? $i18n.t('1 step') : $i18n.t('{{COUNT}} steps', { COUNT: steps })}</span
 			>
 		{/if}
 		{#if seconds !== null}
