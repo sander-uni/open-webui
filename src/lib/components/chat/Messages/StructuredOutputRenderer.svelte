@@ -6,6 +6,7 @@
 	import ToolCallDisplay from '$lib/components/common/ToolCallDisplay.svelte';
 	import ToolOutputFile from './ToolOutputFile.svelte';
 	import VisualizationToolCall from './VisualizationToolCall.svelte';
+	import SubagentGroup from './SubagentGroup.svelte'; // fork
 	import { resolveChatMessageToolCall } from '$lib/apis/chats';
 	import { config, settings } from '$lib/stores';
 	import { getToolChainDisplaySettings } from '$lib/utils/custom-settings';
@@ -224,6 +225,9 @@
 			onResolve={(approved) =>
 				resolveToolCall(displayItem.call.call_id ?? displayItem.call.id ?? '', approved)}
 		/>
+	{:else if displayItem.type === 'subagents'}
+		<!-- fork: live sub-agent threads -->
+		<SubagentGroup calls={displayItem.calls} parentChatId={chatId} {compactPreview} />
 	{:else if displayItem.type === 'image'}
 		<Image src={displayItem.src} alt={$i18n.t('Generated Image')} />
 	{:else if displayItem.type === 'tool_progress'}

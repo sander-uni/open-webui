@@ -27,13 +27,13 @@
 	let loadedChatId = '';
 
 	let showDone = false;
-	const order = ['waiting', 'running', 'scheduled'];
+	const order = ['waiting', 'running', 'queued', 'scheduled']; // fork: queued
 	$: active = children
 		.filter(({ status }) => status !== 'done')
 		.sort((a, b) => order.indexOf(a.status) - order.indexOf(b.status));
 	$: done = children.filter(({ status }) => status === 'done');
 	$: waiting = children.some(({ status }) => status === 'waiting');
-	$: running = children.some(({ status }) => status === 'running');
+	$: running = children.some(({ status }) => status === 'running' || status === 'queued'); // fork: queued
 
 	const load = async () => {
 		const id = chatId;
@@ -98,6 +98,13 @@
 				></span>
 			{:else if child.status === 'running'}
 				<Spinner className="size-3 shrink-0" />
+			{:else if child.status === 'queued'}
+				<!-- fork: waits for a free slot -->
+				<span
+					class="mx-0.5 size-2 shrink-0 rounded-full border border-base-400 dark:border-base-500"
+					role="img"
+					aria-label={$i18n.t('Waiting for a free slot')}
+				></span>
 			{/if}
 			<span dir="auto" class="truncate">{child.title}</span>
 		</button>

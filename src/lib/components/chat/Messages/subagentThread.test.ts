@@ -1,0 +1,149 @@
+import { describe, expect, it } from 'vitest';
+import { buildOutputDisplayItems } from './structuredOutput';
+import {
+	countSteps,
+	latestActivity,
+	parseDispatch,
+	parseSubagentArgs,
+	subagentState,
+	threadMessages,
+	workedSeconds
+} from './subagentThread';
+
+const CHAT = '0f5b6c1e-2d3a-4b5c-8d9e-0a1b2c3d4e5f';
+const result = (text: string) => ({
+	type: 'function_call_output',
+	call_id: 'c1',
+	output: [{ type: 'input_text', text }]
+});
+
+describe('sub-agent threads', () => {
+	it('reads title and task, also while the arguments still stream', () => {
+		expect(
+			parseSubagentArgs({ type: 'function_call', arguments: '{"task":"Do x","title":"Number 1"}' })
+		).toEqual({ title: 'Number 1', task: 'Do x' });
+		expect(parseSubagentArgs({ type: 'function_call', arguments: '{"title":"Num' }).title).toBe('');
+		expect(
+			parseSubagentArgs({ type: 'function_call', arguments: '{"title":"Number 2","task":"Fact' })
+		).toEqual({ title: 'Number 2', task: 'Fact' });
+		expect(parseSubagentArgs({ type: 'function_call', arguments: '{"task":"Only a task"}' }).title).toBe(
+			'Only a task'
+		);
+	});
+
+	it('finds the chat in background, queued, waiting and failed dispatches', () => {
+		expect(
+			parseDispatch(result(JSON.stringify({ status: 'dispatched', subagent_chat_id: CHAT })))
+		).toEqual({ chatId: CHAT, queued: false, error: '' });
+		expect(parseDispatch(result(JSON.stringify({ status: 'queued', subagent_chat_id: CHAT })))).toEqual({
+			chatId: CHAT,
+			queued: true,
+			error: ''
+		});
+		expect(parseDispatch(result(`Subagent chat: ${CHAT}\n\nreport`)).chatId).toBe(CHAT);
+		expect(parseDispatch(result('Error: sub-agents cannot delegate recursively.'))).toEqual({
+			chatId: '',
+			queued: false,
+			error: 'Error: sub-agents cannot delegate recursively.'
+		});
+		expect(parseDispatch(undefined)).toEqual({ chatId: '', queued: false, error: '' });
+	});
+
+	it('follows the current branch and leaves the task out', () => {
+		const history = {
+			currentId: 'a2',
+			messages: {
+				u1: { id: 'u1', parentId: null, role: 'user', content: 'task' },
+				a1: { id: 'a1', parentId: 'u1', role: 'assistant', output: [] },
+				old: { id: 'old', parentId: 'u1', role: 'assistant', output: [] },
+				u2: { id: 'u2', parentId: 'a1', role: 'user', content: 'from the lead' },
+				a2: { id: 'a2', parentId: 'u2', role: 'assistant', output: [] }
+			}
+		};
+		expect(threadMessages(history).map((message) => message.id)).toEqual(['a1', 'u2', 'a2']);
+		expect(threadMessages(null)).toEqual([]);
+	});
+
+	it('names the latest step', () => {
+		const running = [
+			{
+				id: 'a',
+				role: 'assistant',
+				done: false,
+				output: [
+					{ type: 'reasoning', content: [] },
+					{ type: 'function_call', call_id: 'x', name: 'run_command', arguments: '{"command":"ls -la"}' }
+				]
+			}
+		];
+		expect(latestActivity(running)).toEqual({ kind: 'tool', text: 'run_command · ls -la' });
+		expect(countSteps(running)).toBe(1);
+		const thinking = [{ id: 'a', role: 'assistant', done: false, output: [{ type: 'reasoning' }] }];
+		expect(latestActivity(thinking).kind).toBe('thinking');
+		const answered = [
+			{
+				id: 'a',
+				role: 'assistant',
+				done: true,
+				output: [{ type: 'message', content: [{ type: 'output_text', text: '\nResult: 42\nmore' }] }]
+			}
+		];
+		expect(latestActivity(answered)).toEqual({ kind: 'text', text: 'Result: 42' });
+	});
+
+	it('takes queued and waiting from the children list, the rest from the reply', () => {
+		const dispatch = { chatId: CHAT, queued: true, error: '' };
+		expect(subagentState(dispatch, 'queued', [], true).state).toBe('queued');
+		expect(subagentState(dispatch, undefined, [], false).state).toBe('queued');
+		expect(subagentState(dispatch, 'waiting', [], true).state).toBe('waiting');
+		const live = [{ id: 'a', role: 'assistant', done: false }];
+		expect(subagentState(dispatch, 'running', live, true).state).toBe('running');
+		const done = [{ id: 'a', role: 'assistant', done: true }];
+		expect(subagentState(dispatch, 'running', done, true).state).toBe('done');
+		const stopped = [{ id: 'a', role: 'assistant', done: true, error: { content: 'Sub-agent cancelled.' } }];
+		expect(subagentState(dispatch, 'done', stopped, true)).toEqual({
+			state: 'stopped',
+			error: 'Sub-agent cancelled.'
+		});
+		expect(subagentState({ chatId: '', queued: false, error: '' }, undefined, [], false).state).toBe(
+			'starting'
+		);
+		expect(subagentState({ chatId: '', queued: false, error: 'Error: x' }, undefined, [], false)).toEqual({
+			state: 'failed',
+			error: 'Error: x'
+		});
+	});
+
+	it('counts worked seconds', () => {
+		const messages = [{ id: 'a', role: 'assistant', timestamp: 100 }];
+		expect(workedSeconds(messages, 130, true)).toBe(30);
+		expect(workedSeconds(messages, 999, false, 160)).toBe(60);
+		expect(workedSeconds([], 130, true)).toBeNull();
+	});
+
+	it('groups one turn of delegate_task calls into one list, apart from other tools', () => {
+		const call = (id: string, name = 'delegate_task') => ({
+			type: 'function_call',
+			call_id: id,
+			name,
+			arguments: '{"task":"t"}',
+			status: 'completed'
+		});
+		const items = buildOutputDisplayItems([
+			call('d1'),
+			call('d2'),
+			call('d3'),
+			{ ...result('{"status":"dispatched"}'), call_id: 'd1' },
+			call('r1', 'read_file'),
+			{ ...result('ok'), call_id: 'r1' },
+			call('d4')
+		]);
+		const groups = items.filter((item) => item.type === 'subagents') as any[];
+		expect(groups.map((group) => group.calls.map((entry: any) => entry.call.call_id))).toEqual([
+			['d1', 'd2', 'd3'],
+			['d4']
+		]);
+		expect(groups[0].calls[0].result?.call_id).toBe('d1');
+		expect(items.some((item) => item.type !== 'subagents')).toBe(true);
+	});
+});

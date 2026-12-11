@@ -1483,7 +1483,7 @@ export type ChatChild = {
 	id: string;
 	title: string;
 	type: 'subagent' | 'timer';
-	status: 'waiting' | 'running' | 'scheduled' | 'done';
+	status: 'waiting' | 'queued' | 'running' | 'scheduled' | 'done'; // fork: queued = waits for a slot
 	created_at: number;
 	due_at: number | null;
 };

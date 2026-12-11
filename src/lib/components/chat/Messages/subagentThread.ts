@@ -1,0 +1,179 @@
+// fork: what a sub-agent thread shows: its chat from the dispatch result, its state and its latest step.
+import { getMessageText, getToolResultText, type OutputItem } from './structuredOutput';
+
+export type SubagentState = 'starting' | 'queued' | 'running' | 'waiting' | 'done' | 'failed' | 'stopped';
+
+export type SubagentArgs = { title: string; task: string };
+
+export type SubagentMessage = {
+	id: string;
+	parentId?: string | null;
+	role: string;
+	content?: unknown;
+	output?: OutputItem[];
+	done?: boolean;
+	error?: unknown;
+	timestamp?: number;
+};
+
+const CHAT_ID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
+
+export function parseSubagentArgs(call: OutputItem): SubagentArgs {
+	let args: Record<string, unknown> = {};
+	try {
+		args =
+			typeof call.arguments === 'string'
+				? JSON.parse(call.arguments || '{}')
+				: ((call.arguments as Record<string, unknown>) ?? {});
+	} catch {
+		// Still streaming: the title is often complete before the rest.
+		const raw = String(call.arguments ?? '');
+		const title = raw.match(/"title"\s*:\s*"((?:[^"\\]|\\.)*)"/)?.[1] ?? '';
+		const task = raw.match(/"task"\s*:\s*"((?:[^"\\]|\\.)*)/)?.[1] ?? '';
+		args = { title, task };
+	}
+	const task = typeof args.task === 'string' ? args.task : '';
+	const title = typeof args.title === 'string' && args.title.trim() ? args.title : task;
+	return { title: title.replace(/\s+/g, ' ').trim().slice(0, 80), task };
+}
+
+/** The dispatch result: the sub-agent's chat, whether it waits for a slot, or why it did not start. */
+export function parseDispatch(result?: OutputItem): {
+	chatId: string;
+	queued: boolean;
+	error: string;
+} {
+	if (!result) return { chatId: '', queued: false, error: '' };
+	const text = getToolResultText(result).trim();
+	try {
+		const data = JSON.parse(text);
+		if (data && typeof data === 'object') {
+			const chatId = typeof data.subagent_chat_id === 'string' ? data.subagent_chat_id : '';
+			return { chatId, queued: data.status === 'queued', error: chatId ? '' : text };
+		}
+	} catch {
+		// A lead that waits gets plain text: "Subagent chat: <id>" and the report, or "Error: ...".
+	}
+	const chatId = text.match(/Subagent chat:\s*([0-9a-f-]{36})/i)?.[1] ?? '';
+	if (chatId) return { chatId, queued: false, error: '' };
+	return { chatId: '', queued: false, error: text || '' };
+}
+
+export function isChatId(value: string): boolean {
+	return CHAT_ID.test(value);
+}
+
+/** The messages after the task, in order along the chat's current branch. */
+export function threadMessages(
+	history: { messages?: Record<string, SubagentMessage>; currentId?: string | null } | null
+): SubagentMessage[] {
+	const messages = history?.messages ?? {};
+	const path: SubagentMessage[] = [];
+	const seen = new Set<string>();
+	let id = history?.currentId ?? null;
+	while (id && messages[id] && !seen.has(id)) {
+		seen.add(id);
+		path.unshift(messages[id]);
+		id = messages[id].parentId ?? null;
+	}
+	return path.slice(1); // the first is the task
+}
+
+export function countSteps(messages: SubagentMessage[]): number {
+	return messages.reduce(
+		(total, message) =>
+			total + (message.output ?? []).filter((item) => item?.type === 'function_call').length,
+		0
+	);
+}
+
+function shortArgument(call: OutputItem): string {
+	let args: Record<string, unknown> = {};
+	try {
+		args = typeof call.arguments === 'string' ? JSON.parse(call.arguments || '{}') : {};
+	} catch {
+		return '';
+	}
+	for (const key of ['command', 'path', 'query', 'url', 'file', 'name', 'title', 'task']) {
+		const value = args[key];
+		if (typeof value === 'string' && value.trim()) return value.replace(/\s+/g, ' ').trim();
+	}
+	const first = Object.values(args).find((value) => typeof value === 'string' && value.trim());
+	return typeof first === 'string' ? first.replace(/\s+/g, ' ').trim() : '';
+}
+
+/** One line on what the sub-agent does now (or did last). */
+export function latestActivity(messages: SubagentMessage[]): { kind: string; text: string } {
+	const last = messages[messages.length - 1];
+	if (!last) return { kind: 'none', text: '' };
+	if (last.role === 'user') {
+		return { kind: 'message', text: String(typeof last.content === 'string' ? last.content : '') };
+	}
+	const output = (last.output ?? []).filter(Boolean);
+	const results = new Set(
+		output.filter((item) => item.type === 'function_call_output').map((item) => item.call_id)
+	);
+	for (let index = output.length - 1; index >= 0; index--) {
+		const item = output[index];
+		if (item.type === 'function_call') {
+			const name = item.name || 'tool';
+			const arg = shortArgument(item);
+			return {
+				kind: results.has(item.call_id) ? 'tool_done' : 'tool',
+				text: arg ? `${name} · ${arg}` : name
+			};
+		}
+		if (item.type === 'message') {
+			const text = getMessageText(item).trim();
+			if (text) return { kind: 'text', text: text.split('\n').find((line) => line.trim()) ?? text };
+		}
+		if (item.type === 'reasoning') return { kind: 'thinking', text: '' };
+	}
+	const content = typeof last.content === 'string' ? last.content.trim() : '';
+	if (content) return { kind: 'text', text: content.split('\n').find((line) => line.trim()) ?? content };
+	return { kind: last.done === false ? 'thinking' : 'none', text: '' };
+}
+
+function errorText(error: unknown): string {
+	if (!error) return '';
+	if (typeof error === 'string') return error;
+	if (typeof error === 'object' && error && 'content' in error) return String((error as any).content ?? '');
+	return '';
+}
+
+/** The thread's state: the chat's children status when known (queued, waiting), else its last reply. */
+export function subagentState(
+	dispatch: { chatId: string; queued: boolean; error: string },
+	childStatus: string | undefined,
+	messages: SubagentMessage[],
+	loaded: boolean
+): { state: SubagentState; error: string } {
+	if (!dispatch.chatId) {
+		return dispatch.error ? { state: 'failed', error: dispatch.error } : { state: 'starting', error: '' };
+	}
+	if (childStatus === 'waiting') return { state: 'waiting', error: '' };
+	if (childStatus === 'queued') return { state: 'queued', error: '' };
+	const last = [...messages].reverse().find((message) => message.role === 'assistant');
+	const error = errorText(last?.error);
+	if (last && last.done !== false) {
+		if (error) return { state: /cancel/i.test(error) ? 'stopped' : 'failed', error };
+		return { state: 'done', error: '' };
+	}
+	if (childStatus === 'running' || (last && last.done === false)) return { state: 'running', error: '' };
+	if (childStatus === 'done') return { state: 'done', error: '' };
+	if (!loaded) return { state: dispatch.queued ? 'queued' : 'running', error: '' };
+	return { state: 'running', error: '' };
+}
+
+/** Seconds the sub-agent has worked: from its first reply to now, or to its chat's last change once it is done. */
+export function workedSeconds(
+	messages: SubagentMessage[],
+	now: number,
+	running: boolean,
+	chatUpdatedAt?: number | null
+): number | null {
+	const start = messages.find((message) => message.role === 'assistant')?.timestamp;
+	if (!start) return null;
+	const end = running ? now : (chatUpdatedAt ?? 0);
+	return end >= start ? Math.floor(end - start) : null;
+}

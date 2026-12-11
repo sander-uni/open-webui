@@ -58,6 +58,8 @@ export type OutputDetailToken = {
 
 export type OutputDisplayItem =
 	| { type: 'visualization'; id: string; call: OutputItem; result?: OutputItem }
+	// fork: one turn's delegate_task calls, shown as live sub-agent threads
+	| { type: 'subagents'; id: string; calls: { call: OutputItem; result?: OutputItem }[] }
 	| {
 			type: 'message';
 			id: string;
@@ -465,6 +467,7 @@ export function buildOutputDisplayItems(
 	const afterDetails: OutputDisplayItem[] = []; // fork
 	const mediaShown = new Set<string>(); // fork
 	let currentGroup: number | undefined; // fork
+	let lastSubagentsIndex = -2; // fork: output index of the last delegate_task call shown
 	const toolOutputByCallId: Record<string, OutputItem> = {};
 	const toolCallByCallId: Record<string, OutputItem> = {};
 
@@ -569,6 +572,26 @@ export function buildOutputDisplayItems(
 				// ctxproxy 0.32: the summary was written from the removed steps only
 				removedOnly: item.summary_of === 'removed_steps'
 			});
+			return;
+		}
+
+		// fork: sub-agents get their own live threads; the calls of one turn share one list.
+		if (item.type === 'function_call' && item.name === 'delegate_task' && (item.call_id || item.id)) {
+			const callId = item.call_id ?? item.id!;
+			const entry = { call: item, result: toolOutputByCallId[callId] };
+			const last = displayItems[displayItems.length - 1];
+			if (
+				last?.type === 'subagents' &&
+				!currentDetailTokens.length &&
+				!afterDetails.length &&
+				lastSubagentsIndex === index - 1
+			) {
+				last.calls.push(entry);
+			} else {
+				flushDetails();
+				displayItems.push({ type: 'subagents', id: `subagents:${callId}`, calls: [entry] });
+			}
+			lastSubagentsIndex = index;
 			return;
 		}
 

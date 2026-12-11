@@ -1,0 +1,311 @@
+<script lang="ts">
+	// fork: one sub-agent as a mini chat: a row with its state and latest step, opening to its live work.
+	import { afterUpdate, getContext, onDestroy, onMount, tick } from 'svelte';
+	import { toast } from 'svelte-sonner';
+	import { socket } from '$lib/stores';
+	import { stopTasksByChatId } from '$lib/apis';
+	import { getChatById, type ChatChild } from '$lib/apis/chats';
+	import type { AppLayoutContext } from '$lib/types';
+	import Spinner from '$lib/components/common/Spinner.svelte';
+	import ChevronDown from '$lib/components/icons/ChevronDown.svelte';
+	import Check from '$lib/components/icons/Check.svelte';
+	import XMark from '$lib/components/icons/XMark.svelte';
+	import { getOutputText, type OutputItem } from './structuredOutput';
+	import {
+		countSteps,
+		latestActivity,
+		parseDispatch,
+		parseSubagentArgs,
+		subagentState,
+		threadMessages,
+		workedSeconds,
+		type SubagentMessage,
+		type SubagentState
+	} from './subagentThread';
+
+	const i18n = getContext<any>('i18n');
+	const appLayout = getContext<AppLayoutContext | undefined>('appLayout');
+
+	export let call: OutputItem;
+	export let result: OutputItem | undefined = undefined;
+	export let child: ChatChild | null = null;
+	export let now = Date.now() / 1000;
+	export let compactPreview = false;
+	export let onState: (state: SubagentState) => void = () => {};
+
+	let expanded = false;
+	let showTask = false;
+	let history: { messages: Record<string, SubagentMessage>; currentId: string | null } | null = null;
+	let chatUpdatedAt: number | null = null;
+	let loaded = false;
+	let stopping = false;
+	let Renderer: any = null; // StructuredOutputRenderer, imported when first opened (it renders this component)
+	let scroller: HTMLDivElement | null = null;
+	let stick = true;
+
+	$: args = parseSubagentArgs(call);
+	$: dispatch = parseDispatch(result);
+	$: chatId = dispatch.chatId;
+	$: messages = threadMessages(history);
+	$: ({ state, error } = subagentState(dispatch, child?.status, messages, loaded));
+	$: onState(state);
+	$: busy = state === 'running' || state === 'queued' || state === 'starting';
+	$: activity = latestActivity(messages);
+	$: steps = countSteps(messages);
+	$: seconds = workedSeconds(messages, now, state === 'running', chatUpdatedAt);
+	$: replies = messages.filter((message) => message.role === 'assistant' || message.role === 'user');
+
+	const formatSeconds = (value: number | null) => {
+		if (value === null) return '';
+		if (value < 60) return `${value}s`;
+		const minutes = Math.floor(value / 60);
+		return minutes < 60 ? `${minutes}m ${value % 60}s` : `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
+	};
+
+	let loading = false;
+	let again = false;
+	const load = async () => {
+		const id = chatId;
+		if (!id) return;
+		if (loading) {
+			again = true;
+			return;
+		}
+		loading = true;
+		try {
+			const chat = await getChatById(localStorage.token, id).catch(() => null);
+			if (chat && id === chatId) {
+				history = chat.chat?.history ?? null;
+				chatUpdatedAt = typeof chat.updated_at === 'number' ? chat.updated_at : null;
+				loaded = true;
+			}
+		} finally {
+			loading = false;
+			if (again) {
+				again = false;
+				load();
+			}
+		}
+	};
+
+	let loadedFor = '';
+	$: if (chatId && chatId !== loadedFor) {
+		loadedFor = chatId;
+		history = null;
+		loaded = false;
+		load();
+	}
+	// The chat's children list says when it starts, ends or waits for the user: read it again then.
+	let lastStatus = '';
+	$: if (child?.status && child.status !== lastStatus) {
+		const changed = lastStatus !== '';
+		lastStatus = child.status;
+		if (changed) load();
+	}
+
+	const onEvent = (event: any) => {
+		if (!chatId || event?.chat_id !== chatId) return;
+		const type = event?.data?.type;
+		const data = event?.data?.data ?? {};
+		if (type === 'chat:completion' && history && event.message_id && history.messages[event.message_id]) {
+			const message = history.messages[event.message_id];
+			if (Array.isArray(data.output)) {
+				message.output = data.output;
+				message.content = getOutputText(data.output);
+			}
+			if (data.done) message.done = true;
+			if (data.error) message.error = data.error;
+			history = history;
+			chatUpdatedAt = Date.now() / 1000;
+		} else if (
+			['chat:completion', 'chat:active', 'chat:reload', 'chat:message:error', 'chat:tasks:cancel'].includes(
+				type
+			)
+		) {
+			load();
+		}
+	};
+
+	onMount(() => $socket?.on('events', onEvent));
+	onDestroy(() => $socket?.off('events', onEvent));
+
+	const toggle = async () => {
+		expanded = !expanded;
+		if (expanded && !Renderer) {
+			Renderer = (await import('./StructuredOutputRenderer.svelte')).default;
+		}
+		if (expanded) {
+			stick = true;
+			await tick();
+			if (scroller) scroller.scrollTop = scroller.scrollHeight;
+		}
+	};
+
+	const onScroll = () => {
+		if (!scroller) return;
+		stick = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 40;
+	};
+
+	afterUpdate(() => {
+		if (expanded && stick && scroller && busy) scroller.scrollTop = scroller.scrollHeight;
+	});
+
+	const stop = async () => {
+		if (!chatId || stopping) return;
+		stopping = true;
+		try {
+			await stopTasksByChatId(localStorage.token, chatId);
+		} catch (err) {
+			toast.error(`${err}`);
+		} finally {
+			stopping = false;
+			load();
+		}
+	};
+
+	const open = () => {
+		if (chatId) appLayout?.openPageTab?.({ href: `/c/${chatId}`, label: args.title || 'Sub-agent' });
+	};
+
+	const stateLabel = (state: SubagentState) =>
+		({
+			starting: $i18n.t('Starting'),
+			queued: $i18n.t('Waiting for a free slot'),
+			running: $i18n.t('Working'),
+			waiting: $i18n.t('Waiting for your answer'),
+			done: $i18n.t('Done'),
+			failed: $i18n.t('Failed'),
+			stopped: $i18n.t('Stopped')
+		})[state];
+
+	$: activityText =
+		state === 'queued'
+			? stateLabel(state)
+			: state === 'failed' || state === 'stopped'
+				? error || stateLabel(state)
+				: activity.kind === 'thinking'
+					? $i18n.t('Thinking…')
+					: activity.text || (busy ? stateLabel(state) : '');
+</script>
+
+<div
+	class="subagent-thread w-full min-w-0 {compactPreview ? 'text-xs' : 'text-[0.90625rem]'}"
+	data-state={state}
+	data-chat-id={chatId}
+>
+	<button
+		type="button"
+		class="flex w-full min-w-0 min-h-8 items-center gap-2 rounded-lg px-1 -mx-1 text-left text-base-600 transition hover:bg-base-50 dark:text-base-300 dark:hover:bg-base-850"
+		aria-expanded={expanded}
+		on:click={toggle}
+	>
+		<span class="flex size-4 shrink-0 items-center justify-center" aria-label={stateLabel(state)}>
+			{#if state === 'running' || state === 'starting'}
+				<Spinner className="size-3.5" />
+			{:else if state === 'queued'}
+				<span class="size-2 rounded-full border border-base-400 dark:border-base-500"></span>
+			{:else if state === 'waiting'}
+				<span class="size-2 rounded-full bg-yellow-500"></span>
+			{:else if state === 'done'}
+				<Check className="size-3.5 text-green-600 dark:text-green-500" strokeWidth="2.5" />
+			{:else if state === 'failed'}
+				<XMark className="size-3.5 text-red-600 dark:text-red-500" strokeWidth="2.5" />
+			{:else}
+				<span class="size-2 rounded-sm bg-base-400 dark:bg-base-500"></span>
+			{/if}
+		</span>
+		<span dir="auto" class="shrink-0 max-w-[45%] truncate font-medium">{args.title || $i18n.t('Sub-agent')}</span>
+		<span dir="auto" class="min-w-0 flex-1 truncate text-base-400 dark:text-base-500">{activityText}</span>
+		{#if steps}
+			<span class="hidden shrink-0 text-xs tabular-nums text-base-400 dark:text-base-500 sm:inline"
+				>{$i18n.t('{{COUNT}} steps', { COUNT: steps })}</span
+			>
+		{/if}
+		{#if seconds !== null}
+			<span class="shrink-0 text-xs tabular-nums text-base-400 dark:text-base-500">{formatSeconds(seconds)}</span>
+		{/if}
+		<ChevronDown
+			strokeWidth="3"
+			className="size-3 shrink-0 text-base-400 transition {expanded ? 'rotate-180' : ''}"
+		/>
+	</button>
+
+	{#if expanded}
+		<div class="mb-2 ml-2 border-l border-base-100 pl-3 dark:border-base-800">
+			{#if args.task}
+				<button
+					type="button"
+					class="block w-full py-1 text-left text-xs text-base-500 dark:text-base-400"
+					on:click={() => (showTask = !showTask)}
+				>
+					<span class="font-medium">{$i18n.t('Task')}:</span>
+					<span dir="auto" class="whitespace-pre-wrap break-words {showTask ? '' : 'line-clamp-2'}"
+						>{args.task}</span
+					>
+				</button>
+			{/if}
+
+			<div
+				bind:this={scroller}
+				on:scroll={onScroll}
+				class="subagent-thread-body max-h-[28rem] overflow-y-auto overscroll-contain pr-1"
+			>
+				{#if !chatId}
+					<div class="py-1 text-xs text-base-400">
+						{dispatch.error || stateLabel(state)}
+					</div>
+				{:else if !loaded}
+					<div class="flex items-center gap-2 py-1 text-xs text-base-400">
+						<Spinner className="size-3" />{$i18n.t('Loading')}
+					</div>
+				{:else if !replies.length || (replies.length === 1 && !(replies[0].output ?? []).length && !replies[0].content)}
+					<div class="py-1 text-xs text-base-400">{stateLabel(state)}</div>
+				{:else}
+					{#each replies as message (message.id)}
+						{#if message.role === 'user'}
+							<div
+								dir="auto"
+								class="my-1 rounded-lg bg-base-50 px-2 py-1 text-xs whitespace-pre-wrap break-words text-base-600 dark:bg-base-850 dark:text-base-300"
+							>
+								{typeof message.content === 'string' ? message.content : ''}
+							</div>
+						{:else if Renderer}
+							<svelte:component
+								this={Renderer}
+								id={`subagent-${chatId}-${message.id}`}
+								{chatId}
+								messageId={message.id}
+								output={message.output ?? []}
+								done={message.done !== false}
+								compactPreview={true}
+							/>
+							{#if message.error && message.done !== false}
+								<div class="py-1 text-xs text-red-600 dark:text-red-400">
+									{typeof message.error === 'string' ? message.error : String((message.error as any)?.content ?? '')}
+								</div>
+							{/if}
+						{/if}
+					{/each}
+				{/if}
+			</div>
+
+			<div class="flex items-center gap-3 pt-1 text-xs text-base-400 dark:text-base-500">
+				{#if chatId && busy}
+					<button
+						type="button"
+						class="min-h-7 hover:text-base-700 dark:hover:text-base-200 disabled:opacity-50"
+						disabled={stopping}
+						on:click={stop}>{$i18n.t('Stop')}</button
+					>
+				{/if}
+				{#if chatId && appLayout?.openPageTab}
+					<button
+						type="button"
+						class="min-h-7 hover:text-base-700 dark:hover:text-base-200"
+						on:click={open}>{$i18n.t('Open thread')}</button
+					>
+				{/if}
+			</div>
+		</div>
+	{/if}
+</div>
