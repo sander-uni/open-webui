@@ -948,14 +948,18 @@ async def get_builtin_tools(
     if is_builtin_tool_enabled('skills'):
         if skill_ids:
             builtin_functions.extend([view_skill, read_skill_file, grep_skill_files])
-        if workspace_skill_ids:
+        # fork: a sub-agent works for the lead; it does not change the user's workspace (skills, tools).
+        is_subagent = getattr(request.state, 'subagent', False) is True
+        if workspace_skill_ids and not is_subagent:
             builtin_functions.append(update_skill_files)
-        if user.get('role') == 'admin' or await has_permission(
-            user.get('id', ''), 'workspace.skills', await Config.get('user.permissions')
+        if not is_subagent and (
+            user.get('role') == 'admin'
+            or await has_permission(user.get('id', ''), 'workspace.skills', await Config.get('user.permissions'))
         ):
             builtin_functions.append(create_skill)
 
-    if ENABLE_TOOLS and is_builtin_tool_enabled('tools'):
+    # fork: no create_tool for a sub-agent: a workspace tool is Python that runs inside Open WebUI itself.
+    if ENABLE_TOOLS and is_builtin_tool_enabled('tools') and getattr(request.state, 'subagent', False) is not True:
         if user.get('role') == 'admin' or await has_permission(
             user.get('id', ''), 'workspace.tools', await Config.get('user.permissions')
         ):
