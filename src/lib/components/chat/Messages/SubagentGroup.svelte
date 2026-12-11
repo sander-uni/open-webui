@@ -67,9 +67,10 @@
 	// The clock, and the children's status while any runs (a queued one says nothing when it starts).
 	let ticks = 0;
 	const interval = setInterval(() => {
+		if (!active) return; // nothing runs: no clock, no polling
 		now = Date.now() / 1000;
 		ticks += 1;
-		if (active && !document.hidden && ticks % 3 === 0) load();
+		if (!document.hidden && ticks % 3 === 0) load();
 	}, 1000);
 
 	onMount(() => $socket?.on('events', onEvent));

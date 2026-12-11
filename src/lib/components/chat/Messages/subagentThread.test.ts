@@ -146,4 +146,18 @@ describe('sub-agent threads', () => {
 		expect(groups[0].calls[0].result?.call_id).toBe('d1');
 		expect(items.some((item) => item.type !== 'subagents')).toBe(true);
 	});
+
+	it('shows an interrupted run as stopped once nothing runs for it', () => {
+		const dispatch = { chatId: CHAT, queued: false, error: '' };
+		const unfinished = [{ id: 'a', role: 'assistant', done: false }];
+		expect(subagentState(dispatch, 'done', unfinished, true).state).toBe('stopped');
+		expect(subagentState(dispatch, 'running', unfinished, true).state).toBe('running');
+	});
+
+	it('leaves a delegation waiting for approval to the normal tool block', () => {
+		const items = buildOutputDisplayItems([
+			{ type: 'function_call', call_id: 'p1', name: 'delegate_task', arguments: '{"task":"t"}', status: 'pending' }
+		]);
+		expect(items.some((item) => item.type === 'subagents')).toBe(false);
+	});
 });

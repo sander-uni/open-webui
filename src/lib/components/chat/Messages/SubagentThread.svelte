@@ -10,7 +10,7 @@
 	import ChevronDown from '$lib/components/icons/ChevronDown.svelte';
 	import Check from '$lib/components/icons/Check.svelte';
 	import XMark from '$lib/components/icons/XMark.svelte';
-	import { getOutputText, type OutputItem } from './structuredOutput';
+	import { applyResponseStreamEvent, getOutputText, type OutputItem } from './structuredOutput';
 	import {
 		countSteps,
 		latestActivity,
@@ -38,6 +38,7 @@
 	let history: { messages: Record<string, SubagentMessage>; currentId: string | null } | null = null;
 	let chatUpdatedAt: number | null = null;
 	let loaded = false;
+	let missing = false; // the chat is gone (deleted)
 	let stopping = false;
 	let Renderer: any = null; // StructuredOutputRenderer, imported when first opened (it renders this component)
 	let scroller: HTMLDivElement | null = null;
@@ -47,7 +48,9 @@
 	$: dispatch = parseDispatch(result);
 	$: chatId = dispatch.chatId;
 	$: messages = threadMessages(history);
-	$: ({ state, error } = subagentState(dispatch, child?.status, messages, loaded));
+	$: ({ state, error } = missing
+		? { state: 'failed' as SubagentState, error: $i18n.t('This sub-agent chat no longer exists.') }
+		: subagentState(dispatch, child?.status, messages, loaded));
 	$: onState(state);
 	$: busy = state === 'running' || state === 'queued' || state === 'starting';
 	$: activity = latestActivity(messages);
@@ -73,10 +76,18 @@
 		}
 		loading = true;
 		try {
-			const chat = await getChatById(localStorage.token, id).catch(() => null);
-			if (chat && id === chatId) {
+			let gone = false;
+			const chat = await getChatById(localStorage.token, id).catch((err) => {
+				gone = /not found|could not find/i.test(`${err?.detail ?? err ?? ''}`); // 404, not a network error
+				return null;
+			});
+			if (id === chatId && chat) {
 				history = chat.chat?.history ?? null;
 				chatUpdatedAt = typeof chat.updated_at === 'number' ? chat.updated_at : null;
+				loaded = true;
+				missing = false;
+			} else if (id === chatId && gone) {
+				missing = true;
 				loaded = true;
 			}
 		} finally {
@@ -93,21 +104,36 @@
 		loadedFor = chatId;
 		history = null;
 		loaded = false;
+		missing = false;
 		load();
 	}
-	// The chat's children list says when it starts, ends or waits for the user: read it again then.
+	// The chat's children list says when it starts, ends or waits for the user: read it again then, unless the
+	// thread already shows that (its own events usually got there first).
 	let lastStatus = '';
 	$: if (child?.status && child.status !== lastStatus) {
 		const changed = lastStatus !== '';
 		lastStatus = child.status;
-		if (changed) load();
+		const shownDone = messages.length > 0 && messages[messages.length - 1].done !== false;
+		if (changed && !(child.status === 'done' && shownDone)) load();
 	}
 
 	const onEvent = (event: any) => {
 		if (!chatId || event?.chat_id !== chatId) return;
 		const type = event?.data?.type;
 		const data = event?.data?.data ?? {};
-		if (type === 'chat:completion' && history && event.message_id && history.messages[event.message_id]) {
+		if (!loaded) return; // the first read is under way and brings the latest state
+		const known = !!(history && event.message_id && history.messages[event.message_id]);
+		if (type === 'response:completion' && known && history) {
+			// streaming deltas between the snapshots
+			const message = history.messages[event.message_id];
+			message.output = applyResponseStreamEvent(message.output ?? [], data);
+			if (data?.type === 'response.completed' || String(data?.type ?? '').endsWith('.done')) {
+				message.content = getOutputText(message.output) || message.content;
+			}
+			history = history;
+			return;
+		}
+		if (type === 'chat:completion' && known && history) {
 			const message = history.messages[event.message_id];
 			if (Array.isArray(data.output)) {
 				message.output = data.output;
@@ -118,11 +144,10 @@
 			history = history;
 			chatUpdatedAt = Date.now() / 1000;
 		} else if (
-			['chat:completion', 'chat:active', 'chat:reload', 'chat:message:error', 'chat:tasks:cancel'].includes(
-				type
-			)
+			['chat:completion', 'response:completion', 'chat:active', 'chat:reload', 'chat:message:error',
+				'chat:tasks:cancel'].includes(type)
 		) {
-			load();
+			load(); // a reply this thread has not seen yet, or the run ended
 		}
 	};
 

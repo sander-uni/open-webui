@@ -576,7 +576,13 @@ export function buildOutputDisplayItems(
 		}
 
 		// fork: sub-agents get their own live threads; the calls of one turn share one list.
-		if (item.type === 'function_call' && item.name === 'delegate_task' && (item.call_id || item.id)) {
+		// (one waiting for the user's approval keeps the normal tool block with its Approve/Reject)
+		if (
+			item.type === 'function_call' &&
+			item.name === 'delegate_task' &&
+			item.status !== 'pending' &&
+			(item.call_id || item.id)
+		) {
 			const callId = item.call_id ?? item.id!;
 			const entry = { call: item, result: toolOutputByCallId[callId] };
 			const last = displayItems[displayItems.length - 1];

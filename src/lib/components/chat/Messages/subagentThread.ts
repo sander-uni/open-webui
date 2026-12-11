@@ -159,6 +159,10 @@ export function subagentState(
 		if (error) return { state: /cancel/i.test(error) ? 'stopped' : 'failed', error };
 		return { state: 'done', error: '' };
 	}
+	// Nothing runs for it any more, yet its reply never finished: Open WebUI stopped (restart) mid-run.
+	if (childStatus === 'done' && loaded && last && last.done === false) {
+		return { state: 'stopped', error: 'Interrupted before it finished.' };
+	}
 	if (childStatus === 'running' || (last && last.done === false)) return { state: 'running', error: '' };
 	if (childStatus === 'done') return { state: 'done', error: '' };
 	if (!loaded) return { state: dispatch.queued ? 'queued' : 'running', error: '' };

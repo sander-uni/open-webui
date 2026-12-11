@@ -139,3 +139,42 @@ def test_model_slots_from_the_manager(monkeypatch):
     sa._slots_cache.clear()
     Session.body = {'model': 'qwen4', 'slots': True}
     assert asyncio.run(sa.get_model_slots(req, 'qwen4')) is None
+
+
+def test_queue_entry_belongs_to_the_waiting_task(monkeypatch):
+    # r1 #1: only the sub-agent's own task queues it; cancelling it leaves nothing behind
+    slots(monkeypatch, 1)
+
+    async def scenario():
+        sa._background_lock = asyncio.Condition()
+        sa._background_active['busy'] = 'm'
+        waiter = asyncio.create_task(sa._take_slot(request(), 'd1', 'm', None))
+        await asyncio.sleep(0.05)
+        assert sa._background_queue == [('d1', 'm')]
+        waiter.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await waiter
+        await sa._leave_background('d1', 'c1')
+        assert not sa._background_queue
+        await sa._leave_background('busy')
+        await asyncio.wait_for(sa._take_slot(request(), 'd2', 'm', None), 1)  # the queue is not blocked
+
+    asyncio.run(scenario())
+
+
+def test_presets_share_their_base_models_slots(monkeypatch):
+    # r1 #6: two presets of one engine model count against the same slots
+    slots(monkeypatch, 1)
+    req = request({'preset-a': {'info': {'base_model_id': 'qwen4'}}, 'preset-b': {'info': {'base_model_id': 'qwen4'}}})
+
+    async def scenario():
+        sa._background_lock = asyncio.Condition()
+        await asyncio.wait_for(sa._take_slot(req, 'a1', 'preset-a', None), 1)
+        waiter = asyncio.create_task(sa._take_slot(req, 'b1', 'preset-b', None))
+        await asyncio.sleep(0.05)
+        assert not waiter.done() and sa._background_active == {'a1': 'qwen4'}
+        await sa._leave_background('a1')
+        await asyncio.wait_for(waiter, 1)
+        assert sa._background_active == {'b1': 'qwen4'}
+
+    asyncio.run(scenario())
