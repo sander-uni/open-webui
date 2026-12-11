@@ -1,0 +1,141 @@
+"""fork: background sub-agents past the free slots wait their turn (oldest first, per model) instead of failing.
+Run: PYTHONPATH=backend <open webui venv python> -m pytest -q fork/subagents"""
+
+import asyncio
+from types import SimpleNamespace
+
+import pytest
+
+from open_webui.utils import subagents as sa
+
+
+def request(models=None):
+    return SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(MODELS=models or {})))
+
+
+@pytest.fixture(autouse=True)
+def fresh(monkeypatch):
+    sa._background_active.clear()
+    sa._background_queue.clear()
+    sa._queued_chat_ids.clear()
+    sa._slots_cache.clear()
+    monkeypatch.setattr(sa, '_background_lock', asyncio.Condition())
+    yield
+
+
+def slots(monkeypatch, value):
+    async def fake(_request, _model_id):
+        return value
+
+    monkeypatch.setattr(sa, 'get_model_slots', fake)
+
+
+def test_capacity_is_the_lower_limit(monkeypatch):
+    slots(monkeypatch, 64)
+    assert asyncio.run(sa.get_subagent_capacity(request(), 'm', 20)) == 20
+    assert asyncio.run(sa.get_subagent_capacity(request(), 'm', None)) == 64
+    slots(monkeypatch, None)
+    assert asyncio.run(sa.get_subagent_capacity(request(), 'm', None)) is None
+    assert asyncio.run(sa.get_subagent_capacity(request(), 'm', 3)) == 3
+
+
+def test_queue_starts_oldest_first_when_a_slot_frees(monkeypatch):
+    slots(monkeypatch, 2)
+
+    async def scenario():
+        sa._background_lock = asyncio.Condition()
+        for d in ('d1', 'd2', 'd3', 'd4'):
+            sa._background_queue.append((d, 'm'))
+        order = []
+
+        async def take(d):
+            await sa._take_slot(request(), d, 'm', None)
+            order.append(d)
+
+        tasks = [asyncio.create_task(take(d)) for d in ('d4', 'd3', 'd2', 'd1')]  # started in reverse
+        await asyncio.sleep(0.05)
+        assert order == ['d1', 'd2'] and set(sa._background_active) == {'d1', 'd2'}
+        await sa._leave_background('d2')
+        await asyncio.sleep(0.05)
+        assert order == ['d1', 'd2', 'd3']
+        await sa._leave_background('d1')
+        await asyncio.gather(*tasks)
+        assert order == ['d1', 'd2', 'd3', 'd4'] and not sa._background_queue
+
+    asyncio.run(scenario())
+
+
+def test_models_have_their_own_slots(monkeypatch):
+    slots(monkeypatch, 1)
+
+    async def scenario():
+        sa._background_lock = asyncio.Condition()
+        sa._background_active['busy'] = 'a'
+        sa._background_queue.extend([('qa', 'a'), ('qb', 'b')])
+        await asyncio.wait_for(sa._take_slot(request(), 'qb', 'b', None), 1)  # model b has a free slot
+        waiter = asyncio.create_task(sa._take_slot(request(), 'qa', 'a', None))
+        await asyncio.sleep(0.05)
+        assert not waiter.done()
+        waiter.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await waiter
+        await sa._leave_background('qa', 'chat-qa')
+        assert ('qa', 'a') not in sa._background_queue
+
+    asyncio.run(scenario())
+
+
+def test_leave_clears_queue_and_status():
+    async def scenario():
+        sa._background_lock = asyncio.Condition()
+        sa._background_queue.append(('d1', 'm'))
+        sa._queued_chat_ids.add('c1')
+        await sa._leave_background('d1', 'c1')
+        assert not sa._background_queue and 'c1' not in sa._queued_chat_ids
+
+    asyncio.run(scenario())
+
+
+def test_model_slots_from_the_manager(monkeypatch):
+    class Resp:
+        status = 200
+
+        def __init__(self, body):
+            self.body = body
+
+        async def json(self, content_type=None):
+            return self.body
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+    class Session:
+        body = {}
+
+        def __init__(self, *a, **k):
+            pass
+
+        def get(self, url):
+            return Resp(Session.body)
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+    import aiohttp
+
+    monkeypatch.setattr(aiohttp, 'ClientSession', Session)
+    req = request({'preset': {'info': {'base_model_id': 'qwen4'}}, 'qwen4': {}})
+    Session.body = {'model': 'qwen4', 'slots': 64}
+    assert asyncio.run(sa.get_model_slots(req, 'preset')) == 64  # a preset counts as its base model
+    sa._slots_cache.clear()
+    Session.body = {'model': 'other', 'slots': 64}
+    assert asyncio.run(sa.get_model_slots(req, 'qwen4')) is None  # another model is loaded
+    sa._slots_cache.clear()
+    Session.body = {'model': 'qwen4', 'slots': True}
+    assert asyncio.run(sa.get_model_slots(req, 'qwen4')) is None

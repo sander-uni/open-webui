@@ -49,10 +49,79 @@ MUTATING_MEMORY_TOOLS = {
     'update_memory',
 }
 
-_background_active: set[str] = set()
-_background_lock = asyncio.Lock()
+# fork: running background sub-agents, delegation id -> model id. A Condition, so a finished one wakes the queue.
+_background_active: dict[str, str] = {}
+_background_lock = asyncio.Condition()
+# fork: dispatched sub-agents waiting for a free slot, oldest first (delegation id, model id), and their chats.
+_background_queue: list[tuple[str, str]] = []
+_queued_chat_ids: set[str] = set()
+_slots_cache: dict[str, tuple[float, int | None]] = {}
 _foreground_semaphore: asyncio.Semaphore | None = None
 _parent_locks: weakref.WeakValueDictionary[str, asyncio.Lock] = weakref.WeakValueDictionary()
+
+
+async def get_model_slots(request: Request, model_id: str) -> int | None:
+    """fork: how many requests the loaded model runs at once, from the model manager (Basalt's max-running), or None
+    when it does not say (another model is loaded, a cloud model, no manager)."""
+    model = request.app.state.MODELS.get(model_id) or {}
+    base_id = (model.get('info') or {}).get('base_model_id') or model_id
+    now = time.monotonic()
+    cached = _slots_cache.get(base_id)
+    if cached and now - cached[0] < 2:
+        return cached[1]
+    slots = None
+    try:
+        import aiohttp
+        from open_webui.routers.model_manager import MODEL_MANAGER_URL
+
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=3), trust_env=False) as session:
+            async with session.get(f'{MODEL_MANAGER_URL}/mm/state') as resp:
+                state = await resp.json(content_type=None) if resp.status == 200 else {}
+        value = state.get('slots') if isinstance(state, dict) and state.get('model') == base_id else None
+        slots = value if isinstance(value, int) and not isinstance(value, bool) and value >= 1 else None
+    except Exception:
+        slots = None
+    _slots_cache[base_id] = (now, slots)
+    return slots
+
+
+async def get_subagent_capacity(request: Request, model_id: str, max_async: int | None) -> int | None:
+    """fork: how many background sub-agents of this model run at once: the admin limit and the engine's slots,
+    whichever is lower; None = no limit known."""
+    limits = [value for value in (max_async, await get_model_slots(request, model_id)) if value]
+    return min(limits) if limits else None
+
+
+def _background_running(model_id: str) -> int:
+    return sum(1 for value in _background_active.values() if value == model_id)
+
+
+async def _take_slot(request: Request, delegation_id: str, model_id: str, max_async: int | None) -> None:
+    """fork: wait until this queued sub-agent is the oldest of its model and a slot is free, then hold the slot."""
+    while True:
+        capacity = await get_subagent_capacity(request, model_id, max_async)
+        async with _background_lock:
+            oldest = next((queued for queued, model in _background_queue if model == model_id), None)
+            if oldest == delegation_id and (capacity is None or _background_running(model_id) < capacity):
+                _background_queue.remove((delegation_id, model_id))
+                _background_active[delegation_id] = model_id
+                _background_lock.notify_all()
+                return
+            try:
+                # Wakes when one finishes; the timeout re-reads the slots if the model changed meanwhile.
+                await asyncio.wait_for(_background_lock.wait(), 10)
+            except TimeoutError:
+                pass
+
+
+async def _leave_background(delegation_id: str, chat_id: str | None = None) -> None:
+    async with _background_lock:
+        _background_active.pop(delegation_id, None)
+        for entry in [entry for entry in _background_queue if entry[0] == delegation_id]:
+            _background_queue.remove(entry)
+        if chat_id:
+            _queued_chat_ids.discard(chat_id)
+        _background_lock.notify_all()
 
 
 async def get_subagent_models(request: Request, user: UserModel, model: dict) -> list[dict]:
@@ -676,14 +745,14 @@ async def delegate(
 
     delegation_id = f'deleg_{uuid4().hex[:8]}'
     foreground_semaphore = None
+    queued = False
     if background:
+        # fork: past the free slots a sub-agent waits its turn instead of failing.
+        capacity = await get_subagent_capacity(request, model_id, max_async)
         async with _background_lock:
-            if max_async is not None and len(_background_active) >= max_async:
-                return (
-                    f'Error: Async subagent capacity reached ({max_async} running). '
-                    'Wait for one to finish or increase subagents.max_async.'
-                )
-            _background_active.add(delegation_id)
+            waiting = sum(1 for _, model in _background_queue if model == model_id)
+            queued = capacity is not None and _background_running(model_id) + waiting >= capacity
+            _background_queue.append((delegation_id, model_id))
     elif max_concurrent is not None:
         if _foreground_semaphore is None:
             _foreground_semaphore = asyncio.Semaphore(max_concurrent)
@@ -769,8 +838,7 @@ async def delegate(
             raise RuntimeError('Failed to create sub-agent chat')
     except Exception as exc:
         if background:
-            async with _background_lock:
-                _background_active.discard(delegation_id)
+            await _leave_background(delegation_id)
         elif foreground_semaphore:
             foreground_semaphore.release()
         prefix = 'background ' if background else ''
@@ -880,8 +948,7 @@ async def delegate(
             raise
         finally:
             if background:
-                async with _background_lock:
-                    _background_active.discard(delegation_id)
+                await _leave_background(delegation_id, chat_id)
             elif foreground_semaphore:
                 foreground_semaphore.release()
             # The reply ends while this task still counts as active, so it doesn't tell the chat itself.
@@ -898,11 +965,21 @@ async def delegate(
     async def run_background() -> dict:
         started_at = time.time()
         cancelled = False
+        started = False
         try:
+            await _take_slot(request, delegation_id, model_id, max_async)  # fork: waits its turn when slots are full
+            async with _background_lock:
+                _queued_chat_ids.discard(chat_id)
+            started, started_at = True, time.time()
             result = await run_reserved()
         except asyncio.CancelledError:
             result = {'status': 'interrupted', 'summary': '', 'error': 'cancelled'}
             cancelled = True
+            if not started:  # fork: stopped while it waited for a slot
+                await _leave_background(delegation_id, chat_id)
+                await Chats.upsert_message_to_chat_by_id_and_message_id(
+                    chat_id, assistant_message_id, {'done': True, 'error': {'content': 'Sub-agent cancelled.'}}
+                )
         except Exception as exc:
             result = {'status': 'error', 'summary': '', 'error': str(exc)}
 
@@ -952,6 +1029,15 @@ async def delegate(
             raise asyncio.CancelledError
         return result
 
+    if background:
+        async with _background_lock:
+            _queued_chat_ids.add(chat_id)  # fork: 'queued' in the chat's status until it holds a slot
+        if queued:
+            from open_webui.socket.main import sio
+
+            await sio.emit(
+                'events', {'chat_id': parent_chat_id, 'data': {'type': 'chat:children'}}, room=f'user:{user.id}'
+            )
     try:
         _, child_task = await create_task(
             request.app.state.redis,
@@ -961,8 +1047,7 @@ async def delegate(
         )
     except Exception as exc:
         if background:
-            async with _background_lock:
-                _background_active.discard(delegation_id)
+            await _leave_background(delegation_id, chat_id)
         elif foreground_semaphore:
             foreground_semaphore.release()
         return f'Error: {exc}'
@@ -970,7 +1055,7 @@ async def delegate(
     if background:
         return JSONCodec.dumps(
             {
-                'status': 'dispatched',
+                'status': 'queued' if queued else 'dispatched',  # fork: queued = starts when a slot frees
                 'delegation_id': delegation_id,
                 'subagent_chat_id': chat_id,
                 'mode': 'background',

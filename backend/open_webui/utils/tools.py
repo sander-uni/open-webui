@@ -703,6 +703,7 @@ async def get_builtin_tools(
         'calendar.enable',
         'ui.enable_user_webhooks',
         'subagents.enable',
+        'subagents.max_async',  # fork: the delegate_task description says how many run at once
         'chat.visualizations.prompt_template',
     )
 
@@ -1025,6 +1026,21 @@ async def get_builtin_tools(
                 spec['description'] += f' Available models: {JSONCodec.dumps(subagent_models)}'
             else:
                 properties.pop('model_id', None)
+            # fork: how many run at once on this model (admin limit, engine slots); the rest wait their turn.
+            from open_webui.utils.subagents import get_subagent_capacity
+
+            max_async = config.get('subagents.max_async')
+            max_async = int(max_async) if max_async and int(max_async) > 0 else None
+            capacity = await get_subagent_capacity(request, model.get('id', ''), max_async)
+            if capacity == 1:
+                spec['description'] += ' On this model sub-agents run one at a time; more wait their turn.'
+            elif capacity:
+                spec['description'] += (
+                    f' Up to {capacity} sub-agents run at the same time; more wait for a free slot. To run tasks in '
+                    'parallel, call delegate_task several times in the same reply.'
+                )
+            else:
+                spec['description'] += ' To run tasks in parallel, call delegate_task several times in the same reply.'
 
         tools_dict[func.__name__] = {
             'tool_id': f'builtin:{func.__name__}',
