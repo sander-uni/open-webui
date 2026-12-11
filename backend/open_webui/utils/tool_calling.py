@@ -15,6 +15,11 @@ FINAL_ANSWER_PROMPT = (
     'Tool use has stopped for this response. Use the results already available to answer the user. '
     'Explain any unfinished work briefly. Do not request or describe additional tool calls.'
 )
+# fork: what a sub-agent is told at its step limit (tools off for this last turn)
+SUBAGENT_FINAL_PROMPT = (
+    'You have reached your step limit: no more tool calls are possible. Write your final report for the lead '
+    'now: what you did and found, which files you changed (if any), and what is unfinished.'
+)
 INCOMPLETE_CALL_ERROR = (
     'Error: the model response was incomplete; its tool calls were not executed. Retry a complete call.'
 )
@@ -332,10 +337,10 @@ def prepare_tool_call(call, schema=None, *, display_labels=False, approval_revie
     return None
 
 
-def final_answer_payload(payload):
+def final_answer_payload(payload, prompt: str = FINAL_ANSWER_PROMPT):
     """Make one OpenAI-compatible continuation request with tool calls turned off."""
     return {
         **payload,
         'tool_choice': 'none',
-        'messages': [*payload.get('messages', []), {'role': 'user', 'content': FINAL_ANSWER_PROMPT}],
+        'messages': [*payload.get('messages', []), {'role': 'user', 'content': prompt}],
     }

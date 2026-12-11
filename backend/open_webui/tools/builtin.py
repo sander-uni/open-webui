@@ -1913,6 +1913,7 @@ async def delegate_task(
     task: str,
     title: str = '',
     context: str = '',
+    agent: str = 'general',
     file_ids: list[str] | None = None,
     model_id: str | None = None,
     __request__: Request = None,
@@ -1928,6 +1929,7 @@ async def delegate_task(
     :param task: The specific task for the sub-agent to complete
     :param title: A short name for the task, 3 to 6 words
     :param context: Relevant context, decisions, or file paths for the task
+    :param agent: The kind of sub-agent: general (every tool) or explore (searches and reads, changes nothing)
     :param file_ids: Attached file IDs the sub-agent needs. Use this for images or files;
         do not put file IDs only in context.
     :param model_id: ID of an available sub-agent model. Omit to use the current model
@@ -1944,6 +1946,7 @@ async def delegate_task(
         task,
         context,
         title=title,
+        agent=agent,
         file_ids=file_ids,
         model_id=model_id,
         request=__request__,

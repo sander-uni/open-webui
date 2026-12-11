@@ -181,7 +181,9 @@ from open_webui.utils.tool_permissions import (
     set_tool_approval_prompt,
 )
 from open_webui.utils.tool_calling import (
+    FINAL_ANSWER_PROMPT,
     INCOMPLETE_CALL_ERROR,
+    SUBAGENT_FINAL_PROMPT,
     add_tool_call_metadata,
     final_answer_payload,
     prepare_tool_call,
@@ -2924,6 +2926,11 @@ async def process_chat_payload(request, form_data, user, metadata, model):
                     tools_dict[name] = {**tools_dict[name], 'file_tool': tool_dict}
 
         await filter_user_terminal_tools(request, user, tools_dict, metadata, extra_params)
+        if getattr(request.state, 'subagent_type', None) is not None:
+            # fork: a sub-agent type (explore, a custom one) uses only its tools, from every source
+            from open_webui.utils.subagent_agents import filter_tools
+
+            filter_tools(tools_dict, request.state.subagent_type)
 
         # Providers reject tool names over 64 characters
         for name in [name for name in tools_dict if len(name) > 64]:
@@ -6602,7 +6609,11 @@ async def streaming_chat_response_handler(response, ctx):
                             max_tool_call_iterations is not None and tool_call_iterations >= max_tool_call_iterations
                         )
                         if final_answer_requested:
-                            new_form_data = final_answer_payload(new_form_data)
+                            # fork: a sub-agent at its step limit writes its report for the lead
+                            new_form_data = final_answer_payload(
+                                new_form_data,
+                                SUBAGENT_FINAL_PROMPT if metadata.get('subagent') else FINAL_ANSWER_PROMPT,
+                            )
                         new_form_data = normalize_messages_for_model(new_form_data)
 
                         res = await generate_chat_completion(

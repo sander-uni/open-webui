@@ -1030,6 +1030,15 @@ async def get_builtin_tools(
                 spec['description'] += f' Available models: {JSONCodec.dumps(subagent_models)}'
             else:
                 properties.pop('model_id', None)
+            # fork: the sub-agent types (opencode-style), built in and from <DATA_DIR>/agents/*.md
+            from open_webui.utils.subagent_agents import load_agents
+
+            agent_types = load_agents()
+            if 'agent' in properties:
+                properties['agent']['enum'] = list(agent_types)
+                properties['agent']['description'] = 'The kind of sub-agent. ' + ' '.join(
+                    f'{name}: {agent.description}' for name, agent in agent_types.items()
+                )
             # fork: how many run at once on this model (admin limit, engine slots); the rest wait their turn.
             from open_webui.utils.subagents import get_subagent_capacity
 

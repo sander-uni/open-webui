@@ -1318,6 +1318,11 @@ async def chat_completion(
         existing_chat = await Chats.get_chat_by_id(chat_id) if is_saved_chat_id(chat_id) else None
         # Also when the user answers or writes in the sub-agent's own chat.
         request.state.subagent = bool(existing_chat and (existing_chat.meta or {}).get('type') == 'subagent')
+        if request.state.subagent:
+            # fork: every turn of a sub-agent chat keeps its type's tools and step limit (also follow-ups)
+            from open_webui.utils.subagents import apply_subagent_type
+
+            await apply_subagent_type(request, existing_chat.meta or {})
         if existing_chat and existing_chat.user_id != user.id:
             chat_variables = {}
         elif chat_variables is None:

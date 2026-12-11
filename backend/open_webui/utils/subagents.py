@@ -134,6 +134,23 @@ async def _leave_background(delegation_id: str, chat_id: str | None = None) -> N
         _background_lock.notify_all()
 
 
+async def apply_subagent_type(request: Request, meta: dict) -> None:
+    """fork: every turn of a sub-agent chat uses its type's tools and step limit (opencode-style agent types). A type
+    whose file was removed since falls back to 'explore' (read only), never to more tools than it had."""
+    from open_webui.utils.subagent_agents import get_agent
+
+    agent = get_agent(meta.get('agent'))
+    if agent is None:
+        agent = get_agent('explore')
+    request.state.subagent_type = agent
+    if agent is not None and agent.steps:
+        request.state.max_tool_call_iterations = agent.steps
+    elif getattr(request.state, 'max_tool_call_iterations', None) is None:
+        limit = await Config.get('subagents.max_iterations')
+        if limit:
+            request.state.max_tool_call_iterations = int(limit)
+
+
 async def get_subagent_models(request: Request, user: UserModel, model: dict) -> list[dict]:
     subagents = (model.get('info', {}).get('meta') or {}).get('subagents') or {}
     model_ids = subagents.get('model_ids') or []
@@ -645,6 +662,7 @@ async def delegate(
     context: str,
     *,
     title: str = '',
+    agent: str = 'general',
     file_ids: list[str] | None = None,
     model_id: str | None = None,
     request: Request,
@@ -661,6 +679,11 @@ async def delegate(
     title = ' '.join((title or '').split() or task.split())[:60]
     if not parent_chat_id or not user_data.get('id'):
         return 'Error: chat and user context are required.'
+    from open_webui.utils.subagent_agents import get_agent, load_agents
+
+    agent_type = get_agent(agent)  # fork: opencode-style sub-agent types
+    if agent_type is None:
+        return f'Error: unknown agent "{agent}". Available: {", ".join(load_agents())}.'
 
     config = await Config.get_many(
         'subagents.max_concurrent',
@@ -675,6 +698,7 @@ async def delegate(
     max_async = int(max_async) if max_async else None
     max_iterations = config.get('subagents.max_iterations')
     max_iterations = int(max_iterations) if max_iterations else None
+    max_iterations = agent_type.steps or max_iterations  # fork: a type's own step limit
     max_output = config.get('subagents.max_output')
     max_output = int(max_output) if max_output else None
     if max_concurrent == -1:
@@ -781,7 +805,8 @@ async def delegate(
         system_messages = add_or_update_system_message(
             f'{str(config.get("subagents.system_prompt") or "").strip() or DEFAULT_SUBAGENT_SYSTEM_PROMPT}\n\n'
             f'The lead agent is chat {parent_chat_id}. The lead gets your final reply, so put all findings there. '
-            'Message it only if you are blocked.',
+            'Message it only if you are blocked.'
+            + (f'\n\n## Your role: {agent_type.name}\n{agent_type.prompt}' if agent_type.prompt else ''),
             [*chat_context.get('messages', [])],
             append=True,
         )
@@ -842,6 +867,7 @@ async def delegate(
                 'parent_message_id': parent_message_id,
                 'delegation_id': delegation_id,
                 'mode': mode,
+                'agent': agent_type.name,  # fork: its type's tools and step limit on every turn
             },
         )
         if not chat:
