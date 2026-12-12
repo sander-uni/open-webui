@@ -3,9 +3,11 @@ import { buildOutputDisplayItems } from './structuredOutput';
 import {
 	countSteps,
 	latestActivity,
+	dispatchRunId,
 	parseDispatch,
 	parseSubagentArgs,
 	plainLine,
+	runMessages,
 	subagentState,
 	threadMessages,
 	workedSeconds
@@ -19,6 +21,57 @@ const result = (text: string) => ({
 });
 
 describe('sub-agent threads', () => {
+	it('gives each run of a continued sub-agent chat its own turns', () => {
+		const msg = (id: string, role: string, meta?: Record<string, unknown>, extra = {}) => ({
+			id,
+			role,
+			meta,
+			done: true,
+			...extra
+		});
+		const thread = [
+			msg('a1', 'assistant'), // first run (deleg_1)
+			msg('u2', 'user', { internal: true, type: 'message', delegation_id: 'deleg_1' }), // joined
+			msg('a2', 'assistant'),
+			msg('u3', 'user', { internal: true, type: 'message', delegation_id: 'deleg_2' }), // a later run
+			msg('a3', 'assistant', undefined, { done: false })
+		];
+		const first = runMessages(thread, 'deleg_1', 'deleg_1');
+		expect(first.messages.map((m) => m.id)).toEqual(['a1', 'u2', 'a2']);
+		expect(first.latest).toBe(false);
+		const second = runMessages(thread, 'deleg_2', 'deleg_1');
+		expect(second.messages.map((m) => m.id)).toEqual(['u3', 'a3']);
+		expect(second.latest).toBe(true);
+		// a follow-up run that has not added its turn yet is the latest, with nothing to show
+		expect(runMessages(thread, 'deleg_3', 'deleg_1')).toEqual({ messages: [], latest: true });
+		// no run ids known (a waiting lead, an old result): the whole chat
+		expect(runMessages(thread, '', 'deleg_1').messages).toHaveLength(5);
+		// an earlier run is judged by its own replies, not by the chat's state
+		expect(subagentState({ chatId: CHAT, queued: false, error: '' }, 'done', first.messages, true).state).toBe(
+			'done'
+		);
+		expect(
+			dispatchRunId(result(JSON.stringify({ status: 'joined', delegation_id: 'deleg_1', subagent_chat_id: CHAT })))
+		).toBe('deleg_1');
+		expect(dispatchRunId(result(`Subagent chat: ${CHAT}`))).toBe('');
+	});
+
+	it('counts a run from its first reply to its own end', () => {
+		const run = [
+			{ id: 'u', role: 'user', timestamp: 1000 },
+			{ id: 'a', role: 'assistant', timestamp: 1010, done: true, meta: { response_ended_at: 1025.4 } }
+		];
+		expect(workedSeconds(run, 5000, false, 4000)).toBe(15); // not the chat's later update
+		expect(workedSeconds(run, 1030, true, 4000)).toBe(20);
+	});
+
+	it('shows a run as working between two of its turns', () => {
+		const done = [{ id: 'a', role: 'assistant', done: true }];
+		expect(subagentState({ chatId: CHAT, queued: false, error: '' }, 'running', done, true).state).toBe(
+			'running'
+		);
+	});
+
 	it('shows the first line of a reply without markdown marks', () => {
 		expect(plainLine('Count: **16 primes** between 1000 and 1100.')).toBe('Count: 16 primes between 1000 and 1100.');
 		expect(plainLine('\n## Result\nmore')).toBe('Result');
@@ -120,7 +173,9 @@ describe('sub-agent threads', () => {
 		const live = [{ id: 'a', role: 'assistant', done: false }];
 		expect(subagentState(dispatch, 'running', live, true).state).toBe('running');
 		const done = [{ id: 'a', role: 'assistant', done: true }];
-		expect(subagentState(dispatch, 'running', done, true).state).toBe('done');
+		// its run still works on it (a follow-up turn about to start); the end of the run updates the list at once
+		expect(subagentState(dispatch, 'running', done, true).state).toBe('running');
+		expect(subagentState(dispatch, 'done', done, true).state).toBe('done');
 		const stopped = [{ id: 'a', role: 'assistant', done: true, error: { content: 'Sub-agent cancelled.' } }];
 		expect(subagentState(dispatch, 'done', stopped, true)).toEqual({
 			state: 'stopped',

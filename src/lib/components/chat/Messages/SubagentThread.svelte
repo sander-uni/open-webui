@@ -13,9 +13,11 @@
 	import { applyResponseStreamEvent, getOutputText, type OutputItem } from './structuredOutput';
 	import {
 		countSteps,
+		dispatchRunId,
 		latestActivity,
 		parseDispatch,
 		parseSubagentArgs,
+		runMessages,
 		subagentState,
 		threadMessages,
 		workedSeconds,
@@ -38,6 +40,7 @@
 	let history: { messages: Record<string, SubagentMessage>; currentId: string | null } | null = null;
 	let chatUpdatedAt: number | null = null;
 	let chatTitle = ''; // the sub-agent's own title: a follow-up card shows it
+	let firstRunId = ''; // the delegation id of the chat's first run (a follow-up run has its own)
 	let loaded = false;
 	let missing = false; // the chat is gone (deleted)
 	let stopping = false;
@@ -49,10 +52,12 @@
 	$: title = (args.followUp && chatTitle) || args.title;
 	$: dispatch = parseDispatch(result);
 	$: chatId = dispatch.chatId;
-	$: messages = threadMessages(history);
+	// This card's run only: a chat continued later has more runs, each with its own card.
+	$: run = runMessages(threadMessages(history), dispatchRunId(result), firstRunId);
+	$: messages = run.messages;
 	$: ({ state, error } = missing
 		? { state: 'failed' as SubagentState, error: $i18n.t('This sub-agent chat no longer exists.') }
-		: subagentState(dispatch, child?.status, messages, loaded));
+		: subagentState(dispatch, run.latest ? child?.status : 'done', messages, loaded));
 	$: onState(state);
 	$: busy = state === 'running' || state === 'queued' || state === 'starting';
 	$: activity = latestActivity(messages);
@@ -87,6 +92,7 @@
 				history = chat.chat?.history ?? null;
 				chatUpdatedAt = typeof chat.updated_at === 'number' ? chat.updated_at : null;
 				chatTitle = typeof chat.title === 'string' ? chat.title : '';
+				firstRunId = typeof chat.meta?.delegation_id === 'string' ? chat.meta.delegation_id : '';
 				loaded = true;
 				missing = false;
 			} else if (id === chatId && gone) {

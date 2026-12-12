@@ -185,7 +185,13 @@ def test_a_follow_up_joins_a_run_still_at_work(world):
     assert result['status'] == 'joined' and result['delegation_id'] == 'deleg_first'
     assert result['subagent_chat_id'] == CHILD
     assert world.created == []  # no second run, no second slot
-    assert world.inserted == [(CHILD, 'Follow-up from the lead agent:\nCheck the second file too', {'type': 'message'})]
+    assert world.inserted == [
+        (
+            CHILD,
+            'Follow-up from the lead agent:\nCheck the second file too',
+            {'type': 'message', 'delegation_id': 'deleg_first'},
+        )
+    ]  # the run that answers it, for its thread card
 
 
 def test_an_idle_sub_agent_starts_a_new_run_that_reports(world):
@@ -199,7 +205,7 @@ def test_an_idle_sub_agent_starts_a_new_run_that_reports(world):
 
     result = asyncio.run(scenario())
     child_insert, report = world.inserted
-    assert child_insert[0] == CHILD and child_insert[2] == {'type': 'message'}
+    assert child_insert[0] == CHILD and child_insert[2] == {'type': 'message', 'delegation_id': result['delegation_id']}
     assert world.processed == [(CHILD, 'r1')]  # started on the reply it was added under
     lead, text, meta = report
     assert lead == LEAD
@@ -281,3 +287,133 @@ def test_wait_does_not_take_another_runs_waiter_entry(world):
     sa._child_waiters[CHILD] = 'deleg_new'
     asyncio.run(sa._wait_for_child(request(), OWNER, CHILD, 'r1', {}, 'deleg_first'))
     assert sa._child_waiters[CHILD] == 'deleg_new'
+
+
+def test_wait_does_not_report_an_old_reply_when_the_next_one_started_meanwhile(world):
+    """Sol r2: the reply that just ended took the follow-up and started the next reply between the waiter's reads."""
+    sa._child_waiters[CHILD] = 'deleg_first'
+    calls = {'n': 0}
+    original = sa.ChatMessages.get_pending_message_metas
+
+    async def pending(chat_id, reply_id):
+        calls['n'] += 1
+        if calls['n'] == 1:  # taken meanwhile: the next reply exists, running, then done
+            world.messages['r2'] = {'id': 'r2', 'role': 'assistant', 'done': False, 'content': ''}
+            world.current = 'r2'
+
+            async def finish():
+                await asyncio.sleep(0)
+                world.messages['r2'] = {'id': 'r2', 'role': 'assistant', 'done': True, 'content': 'answer 2'}
+
+            asyncio.ensure_future(finish())
+        return await original(chat_id, reply_id)
+
+    world_pending = pending
+
+    async def scenario():
+        sa.ChatMessages.get_pending_message_metas = world_pending
+        try:
+            return await sa._wait_for_child(request(), OWNER, CHILD, 'r1', {}, 'deleg_first')
+        finally:
+            sa.ChatMessages.get_pending_message_metas = original
+
+    assert asyncio.run(scenario())['id'] == 'r2'
+
+
+def test_wait_answers_a_follow_up_left_under_an_earlier_reply(world):
+    """Gemini r2: the user's own queued message was answered first; the follow-up still waits under the older reply."""
+    world.messages['r2'] = {'id': 'r2', 'role': 'assistant', 'done': True, 'content': 'answer to the user'}
+    world.current = 'r2'
+    world.pending['r1'] = [{'internal': True, 'type': 'message', 'status': 'pending'}]
+    sa._child_waiters[CHILD] = 'deleg_c'
+
+    async def process(_request, chat_id, _user_id, _run, reply_id=None):
+        world.processed.append((chat_id, reply_id))
+        world.pending.pop(reply_id, None)
+        world.messages['r3'] = {'id': 'r3', 'role': 'assistant', 'done': True, 'content': 'follow-up answer'}
+        world.current = 'r3'
+
+    sa.process_pending_internal_messages = process
+    message = asyncio.run(sa._wait_for_child(request(), OWNER, CHILD, 'r1', {}, 'deleg_c'))
+    assert world.processed == [(CHILD, 'r1')] and message['id'] == 'r3'
+
+
+def test_stopping_a_follow_up_run_marks_its_reply_stopped(world, monkeypatch):
+    """Gemini r2: Stop on a running follow-up shows Stopped, not Done."""
+    marked = []
+
+    async def upsert(chat_id, message_id, data):
+        marked.append((chat_id, message_id, data))
+
+    world.messages['r2'] = {'id': 'r2', 'role': 'assistant', 'done': False, 'content': ''}
+    monkeypatch.setattr(sa.Chats, 'upsert_message_to_chat_by_id_and_message_id', staticmethod(upsert), raising=False)
+
+    async def process(_request, chat_id, _user_id, _run, reply_id=None):
+        world.pending.pop(reply_id, None)
+        world.current = 'r2'  # the follow-up turn runs ...
+
+    monkeypatch.setattr(sa, 'process_pending_internal_messages', process)
+
+    async def scenario():
+        result = json.loads(await call())
+        for _ in range(30):
+            await asyncio.sleep(0)
+        task = next(t for t in asyncio.all_tasks() if t is not asyncio.current_task())
+        task.cancel()  # ... and the owner presses Stop
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        return result
+
+    result = asyncio.run(scenario())
+    assert (CHILD, 'r2', {'done': True, 'error': {'content': 'Sub-agent cancelled.'}}) in marked
+    assert world.inserted[-1][0] == LEAD and 'Status: interrupted' in world.inserted[-1][1]
+    assert CHILD not in sa._child_waiters and result['delegation_id'] not in sa._background_active
+
+
+def test_a_burst_of_dispatches_reports_queued_past_the_free_slots(world):
+    """Gemini r2: several delegate_task calls in one reply see each other before their tasks queue."""
+    world.capacity = 1
+    sa._recent_dispatch.clear()
+    sa._recent_dispatch['deleg_other'] = ('m', __import__('time').monotonic())  # dispatched a moment ago
+    result = json.loads(asyncio.run(call()))
+    assert result['status'] == 'queued'
+    sa._recent_dispatch.clear()
+
+
+def test_a_type_from_a_removed_file_falls_back_to_explore(monkeypatch):
+    """Sol r2: agents/general.md overrode the built-in; once it is gone the sub-agent gets explore, not general."""
+    from open_webui.utils import subagent_agents as types
+
+    state = SimpleNamespace(max_tool_call_iterations=None)
+    req = SimpleNamespace(state=state)
+    asyncio.run(sa.apply_subagent_type(req, {'agent': 'general', 'agent_source': 'file'}))
+    assert state.subagent_type.name == 'explore'
+    asyncio.run(sa.apply_subagent_type(req, {'agent': 'general', 'agent_source': 'built-in'}))
+    assert state.subagent_type.name == 'general'
+
+
+def test_a_follow_up_run_gets_the_leads_tools_and_features(world, monkeypatch):
+    """Gemini r2: a sub-agent's replies do not keep its tools/features; the follow-up takes the lead's, like a new one."""
+    seen = []
+
+    async def lead_run(*_args):
+        return {'model_id': 'm', 'tool_ids': ['comfyui'], 'skill_ids': ['s1'], 'filter_ids': [],
+                'features': {'web_search': True}, 'variables': {'x': 1}, 'files': [{'id': 'lead-file'}]}
+
+    async def process(_request, chat_id, _user_id, run, reply_id=None):
+        seen.append(run)
+        world.pending.pop(reply_id, None)
+        world.messages['r2'] = {'id': 'r2', 'role': 'assistant', 'done': True, 'content': 'ok'}
+        world.current = 'r2'
+
+    monkeypatch.setattr(sa, '_lead_run', lead_run)
+    monkeypatch.setattr(sa, 'process_pending_internal_messages', process)
+
+    async def scenario():
+        await call()
+        await settle(world)
+
+    asyncio.run(scenario())
+    run = seen[0]
+    assert run['tool_ids'] == ['comfyui'] and run['skill_ids'] == ['s1'] and run['features'] == {'web_search': True}
+    assert run['variables'] == {'x': 1} and run['files'] == [] and run['model_id'] == 'm'

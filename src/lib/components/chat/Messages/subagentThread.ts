@@ -15,6 +15,7 @@ export type SubagentMessage = {
 	done?: boolean;
 	error?: unknown;
 	timestamp?: number;
+	meta?: Record<string, unknown> | null;
 };
 
 const CHAT_ID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
@@ -60,6 +61,47 @@ export function parseDispatch(result?: OutputItem): {
 	const chatId = text.match(/Subagent chat:\s*([0-9a-f-]{36})/i)?.[1] ?? '';
 	if (chatId) return { chatId, queued: false, error: '' };
 	return { chatId: '', queued: false, error: text || '' };
+}
+
+/** The run a background dispatch started or joined (its delegation id); '' when the result does not say. */
+export function dispatchRunId(result?: OutputItem): string {
+	if (!result) return '';
+	try {
+		const data = JSON.parse(getToolResultText(result).trim());
+		return data && typeof data.delegation_id === 'string' ? data.delegation_id : '';
+	} catch {
+		return '';
+	}
+}
+
+/** The turns of one run of a sub-agent chat (its first run or one continuation) and whether it is the latest run
+ * there. A follow-up message carries the id of the run that answers it; the turns before any belong to the first
+ * run. A run with no turns yet (a follow-up about to start) counts as the latest. */
+export function runMessages(
+	messages: SubagentMessage[],
+	runId: string,
+	firstRunId: string
+): { messages: SubagentMessage[]; latest: boolean } {
+	if (!runId || !firstRunId) return { messages, latest: true };
+	let run = firstRunId;
+	const own: SubagentMessage[] = [];
+	const seen = new Set([firstRunId]);
+	for (const message of messages) {
+		if (message.role === 'user') {
+			const meta = message.meta ?? {};
+			const ids = (
+				typeof meta.delegation_id === 'string'
+					? [meta.delegation_id]
+					: Array.isArray(meta.delegation_ids)
+						? meta.delegation_ids
+						: []
+			).filter((id): id is string => typeof id === 'string' && id !== '');
+			if (ids.length) run = ids[ids.length - 1];
+			seen.add(run);
+		}
+		if (run === runId) own.push(message);
+	}
+	return { messages: own, latest: run === runId || !seen.has(runId) };
 }
 
 export function isChatId(value: string): boolean {
@@ -166,6 +208,8 @@ export function subagentState(
 	}
 	if (childStatus === 'waiting') return { state: 'waiting', error: '' };
 	if (childStatus === 'queued') return { state: 'queued', error: '' };
+	// A run still works on it, also between two of its turns (a follow-up about to start).
+	if (childStatus === 'running') return { state: 'running', error: '' };
 	const last = [...messages].reverse().find((message) => message.role === 'assistant');
 	const error = errorText(last?.error);
 	if (last && last.done !== false) {
@@ -189,8 +233,11 @@ export function workedSeconds(
 	running: boolean,
 	chatUpdatedAt?: number | null
 ): number | null {
-	const start = messages.find((message) => message.role === 'assistant')?.timestamp;
+	const assistants = messages.filter((message) => message.role === 'assistant');
+	const start = assistants[0]?.timestamp;
 	if (!start) return null;
-	const end = running ? now : (chatUpdatedAt ?? 0);
+	// The run's own end: its last reply's, not the chat's (a later follow-up run changes the chat).
+	const ended = assistants[assistants.length - 1]?.meta?.response_ended_at;
+	const end = running ? now : typeof ended === 'number' ? ended : (chatUpdatedAt ?? 0);
 	return end >= start ? Math.floor(end - start) : null;
 }

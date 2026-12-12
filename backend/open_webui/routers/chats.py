@@ -1460,7 +1460,7 @@ class ChatChildResponse(BaseModel):
 @router.get('/{id}/children', response_model=list[ChatChildResponse])
 async def get_chat_children(request: Request, id: str, user=Depends(get_verified_user)):
     """The user's sub-agents and scheduled timers of a chat."""
-    from open_webui.utils.subagents import _queued_chat_ids  # fork
+    from open_webui.utils.subagents import _child_waiters, _queued_chat_ids  # fork
 
     children = await Chats.get_children_by_parent_id(id, user.id)
     waiting_ids = await ChatMessages.get_chat_ids_with_pending_approval([child.id for child in children])
@@ -1472,6 +1472,9 @@ async def get_chat_children(request: Request, id: str, user=Depends(get_verified
                 status = 'waiting'
             elif child.id in _queued_chat_ids:  # fork: dispatched, waiting for a free slot
                 status = 'queued'
+            # fork: a run still waits for its reply (also while a follow-up turn starts)
+            elif child.id in _child_waiters:
+                status = 'running'
             # Its task goes on after its reply, to hand over the report.
             elif await has_active_tasks(
                 request.app.state.redis, child.id
