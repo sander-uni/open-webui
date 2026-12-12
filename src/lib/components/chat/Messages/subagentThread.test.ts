@@ -21,14 +21,27 @@ describe('sub-agent threads', () => {
 	it('reads title and task, also while the arguments still stream', () => {
 		expect(
 			parseSubagentArgs({ type: 'function_call', arguments: '{"task":"Do x","title":"Number 1"}' })
-		).toEqual({ title: 'Number 1', task: 'Do x' });
+		).toEqual({ title: 'Number 1', task: 'Do x', followUp: false });
 		expect(parseSubagentArgs({ type: 'function_call', arguments: '{"title":"Num' }).title).toBe('');
 		expect(
 			parseSubagentArgs({ type: 'function_call', arguments: '{"title":"Number 2","task":"Fact' })
-		).toEqual({ title: 'Number 2', task: 'Fact' });
+		).toEqual({ title: 'Number 2', task: 'Fact', followUp: false });
 		expect(parseSubagentArgs({ type: 'function_call', arguments: '{"task":"Only a task"}' }).title).toBe(
 			'Only a task'
 		);
+		// a follow-up for a sub-agent (continue by id), also while its arguments still stream
+		const id = '08be5137-0113-45bd-939e-fe2fc6407129';
+		expect(
+			parseSubagentArgs({ type: 'function_call', arguments: `{"task":"Count them","subagent_id":"${id}"}` })
+				.followUp
+		).toBe(true);
+		expect(
+			parseSubagentArgs({ type: 'function_call', arguments: `{"task":"Count","subagent_id":"${id.slice(0, 8)}` })
+				.followUp
+		).toBe(true);
+		expect(
+			parseSubagentArgs({ type: 'function_call', arguments: '{"task":"x","subagent_id":""}' }).followUp
+		).toBe(false);
 	});
 
 	it('finds the chat in background, queued, waiting and failed dispatches', () => {

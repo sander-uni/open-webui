@@ -58,6 +58,20 @@ _queued_chat_ids: set[str] = set()
 _slots_cache: dict[str, tuple[float, int | None]] = {}
 _foreground_semaphore: asyncio.Semaphore | None = None
 _parent_locks: weakref.WeakValueDictionary[str, asyncio.Lock] = weakref.WeakValueDictionary()
+# fork: sub-agent chats whose run still waits for their newest reply to report it (chat id -> that run's task id).
+# A follow-up for one of them joins that run; otherwise continuing it starts a new run. Changed under _follow_lock.
+_child_waiters: dict[str, str] = {}
+_follow_locks: weakref.WeakValueDictionary[str, asyncio.Lock] = weakref.WeakValueDictionary()
+
+
+def _follow_lock(chat_id: str) -> asyncio.Lock:
+    return _follow_locks.setdefault(chat_id, asyncio.Lock())
+
+
+async def _release_waiter(chat_id: str, task_id: str) -> None:
+    async with _follow_lock(chat_id):
+        if _child_waiters.get(chat_id) == task_id:
+            _child_waiters.pop(chat_id)
 
 
 def engine_key(request: Request, model_id: str) -> str:
@@ -270,8 +284,9 @@ async def has_upcoming_reply(request: Request, user_id: str, chat_id: str, messa
     # Replies after its report run as other tasks.
     for child in await Chats.get_children_by_parent_id(chat_id, user_id):
         meta = child.meta or {}
-        if meta.get('type') == 'subagent' and meta.get('delegation_id') in await list_task_ids_by_item_id(
-            request.app.state.redis, child.id
+        if meta.get('type') == 'subagent' and (
+            child.id in _child_waiters  # fork: a continued sub-agent's run has its own task id
+            or meta.get('delegation_id') in await list_task_ids_by_item_id(request.app.state.redis, child.id)
         ):
             return True
     return bool(await ChatMessages.get_pending_message_metas(chat_id, message_id))
@@ -607,8 +622,9 @@ async def process_pending_internal_messages(
 
 async def insert_internal_message(
     request: Request, user: UserModel, chat_id: str, parent_id: str | None, content: str, meta: dict, run: dict
-) -> None:
-    """Add a message the user did not write after the chat's latest reply, and answer it once the chat is idle."""
+) -> str | None:
+    """Add a message the user did not write after the chat's latest reply, and answer it once the chat is idle.
+    fork: returns the reply it was added under."""
     message = {
         'id': str(uuid4()),
         'parentId': parent_id,
@@ -622,7 +638,7 @@ async def insert_internal_message(
     async with _parent_locks.setdefault(chat_id, asyncio.Lock()):
         async with Chats._chat_transaction(chat_id) as (session, chat):
             if not chat or chat.user_id != user.id:
-                return
+                return None
             messages = await ChatMessages.get_messages_map_by_chat_id(chat_id, db=session) or {}
             parent = messages.get(parent_id)
             is_active = await has_active_tasks(request.app.state.redis, chat_id)
@@ -655,6 +671,366 @@ async def insert_internal_message(
         )
     if not await has_active_tasks(request.app.state.redis, chat_id):
         await process_pending_internal_messages(request, chat_id, user.id, run)
+    return message['parentId']
+
+
+async def chat_run_settings(request: Request, user: UserModel, chat) -> dict:
+    """fork: the settings a new turn of another of the user's chats runs with (send_message and continuing a
+    sub-agent): that chat's model, system prompt, tools and features, as its latest reply had them."""
+    from open_webui.models.users import UserSettings
+    from open_webui.utils.automations import _resolve_model_defaults
+    from open_webui.utils.tool_approval import build_tool_approval_resume_payload
+
+    settings = await build_tool_approval_resume_payload(chat.id, chat.current_message_id, chat=chat)
+    defaults = await _resolve_model_defaults(request.app, settings['model'])
+    ui = ((await Users.get_user_by_id(user.id)).settings or UserSettings()).ui or {}
+    settings['params'] = {**(ui.get('params') or {}), **(chat.chat.get('params') or {})}
+    return {
+        **settings,
+        **defaults,
+        'model_id': settings['model'],
+        'machine_id': machine_id_of(chat.chat) or defaults.get('machine_id'),
+        'chat_context': {key: settings[key] for key in ('messages', 'params', 'chat_variables')},
+    }
+
+
+async def _other_tasks(request: Request, chat_id: str, own_task_id: str) -> bool:
+    """fork: whether something besides this run works in the chat (a reply, or another run)."""
+    return any(
+        task_id != own_task_id for task_id in await list_task_ids_by_item_id(request.app.state.redis, chat_id)
+    )
+
+
+async def _wait_for_child(
+    request: Request,
+    user: UserModel,
+    chat_id: str,
+    reply_id: str,
+    run: dict,
+    own_task_id: str,
+    *,
+    automation: bool = False,
+) -> dict | None:
+    """Follow a sub-agent's chat to its newest finished reply: messages sent to it meanwhile are answered in a later
+    reply, and the user's decision on a tool approval continues a paused one.
+    fork: a follow-up that came in after its last reply is answered in this run too (started here when nothing else
+    picks it up), and the chat stops counting as waited on in the same step that finds nothing left to answer."""
+    while True:
+        child = await Chats.get_chat_by_id(chat_id)
+        reply_id = child.current_message_id if child else reply_id
+        message = await Chats.get_message_by_id_and_message_id(chat_id, reply_id)
+        if message and message.get('done') is False:
+            # An automation has no one to approve a paused tool call.
+            if automation and has_pending_tool_approval(message.get('output')):
+                return message
+            await asyncio.sleep(1)
+            continue
+        async with _follow_lock(chat_id):
+            follow_up = (
+                bool(message)
+                and message.get('done') is True
+                and any(
+                    is_read_while_working(meta)
+                    for meta in await ChatMessages.get_pending_message_metas(chat_id, reply_id)
+                )
+            )
+            if not follow_up:
+                if _child_waiters.get(chat_id) == own_task_id:
+                    _child_waiters.pop(chat_id)
+                return message
+        # The reply that ended answers it itself while its task still runs.
+        if not await _other_tasks(request, chat_id, own_task_id):
+            await process_pending_internal_messages(request, chat_id, user.id, run, reply_id=reply_id)
+        await asyncio.sleep(1)
+
+
+def _reply_result(message: dict | None, max_output: int | None) -> dict:
+    """What a sub-agent's reply reports: its text, and whether it finished, failed or still waits."""
+    if not message:
+        return {
+            'status': 'error',
+            'summary': '',
+            'error': 'Sub-agent chat or completion message no longer exists.',
+        }
+
+    summary = message.get('content') or ''
+    if isinstance(summary, list):
+        summary = ''.join(
+            str(item.get('text', '')) for item in summary if isinstance(item, dict) and item.get('type') == 'text'
+        )
+    if not summary:
+        summary = ''.join(
+            str(part.get('text', ''))
+            for item in message.get('output') or []
+            if item.get('type') == 'message'
+            for part in item.get('content') or []
+            if part.get('type') == 'output_text'
+        )
+    if max_output is not None and len(summary) > max_output:
+        summary = f'{summary[:max_output]}\n\n[output truncated]'
+    error = message.get('error')
+    if isinstance(error, dict):
+        error = error.get('content') or 'Sub-agent failed.'
+    # Still paused: an automation has no one to approve it.
+    pending = next(
+        (item for item in message.get('output') or [] if item.get('status') == 'pending'),
+        None,
+    )
+    if not error and pending and message.get('done') is False:
+        return {
+            'status': 'waiting',
+            'summary': summary,
+            'error': f'Sub-agent has not finished. It is waiting for the user to approve {pending.get("name")}',
+        }
+    return {
+        'status': 'error' if error else 'completed',
+        'summary': summary or ('Sub-agent produced no output.' if not error else ''),
+        'error': error,
+    }
+
+
+def _report_text(
+    delegation_id: str, title: str, task: str, context: str, chat_id: str, result: dict, duration: str
+) -> str:
+    """The report that starts the lead's next reply (the UI's SubagentResultRow reads this header)."""
+    lines = [
+        f'[ASYNC SUBAGENT COMPLETE - {delegation_id}]',
+        (
+            'A background subagent you dispatched earlier has finished. '
+            'If other sub-agents are still running, reply with one line. '
+            'Otherwise answer in full using every report.'
+        ),
+        '',
+        f'Title: {title}',
+        f'Original task: {task}',
+    ]
+    if context:
+        lines.append(f'Context provided: {context}')
+    lines.extend(
+        [
+            f'Subagent chat: {chat_id}',
+            f'Status: {result.get("status", "completed")}   Duration: {duration}',
+            '--- RESULT ---',
+        ]
+    )
+    if result.get('status') == 'completed':
+        lines.append(result.get('summary') or 'Subagent completed without a final summary.')
+    elif result.get('status') == 'interrupted':
+        lines.append('The subagent was interrupted before completing.')
+        if result.get('summary'):
+            lines.extend(['Partial output:', result['summary']])
+    else:
+        detail = f' {result.get("error")}' if result.get('error') else ''
+        lines.append(f'The subagent did not complete successfully.{detail}')
+        if result.get('summary'):
+            lines.extend(['Partial output:', result['summary']])
+    return '\n'.join(lines)
+
+
+async def _lead_run(request: Request, metadata: dict, user_id: str, parent_chat_id: str, background: bool) -> dict:
+    """The settings the lead's own turns run with (its sub-agents start from them; reports wake it with them)."""
+    features = copy.deepcopy(metadata.get('features') or {})
+    if (
+        background
+        and features.get('code_interpreter')
+        and await Config.get('code_interpreter.engine', 'pyodide') != 'jupyter'
+    ):
+        features.pop('code_interpreter')
+    folder_id = await Chats.get_chat_folder_id(parent_chat_id, user_id) or metadata.get('folder_id')
+    return {
+        'model_id': metadata.get('model_id') or (metadata.get('model') or {}).get('id'),
+        'session_id': metadata.get('session_id'),
+        'tool_ids': copy.deepcopy(metadata.get('tool_ids') or []),
+        'skill_ids': copy.deepcopy(metadata.get('skill_ids') or []),
+        'chat_context': copy.deepcopy(metadata.get('chat_context') or {}),
+        'filter_ids': copy.deepcopy(metadata.get('filter_ids') or []),
+        'machine_id': metadata.get('machine_id'),
+        'features': features,
+        'files': copy.deepcopy(metadata.get('files') or []),
+        'variables': copy.deepcopy(metadata.get('variables') or {}),
+        'folder_id': folder_id,
+    }
+
+
+async def _current_reply_id(chat_id: str, fallback: str) -> str:
+    child = await Chats.get_chat_by_id(chat_id)
+    return (child.current_message_id if child else None) or fallback
+
+
+def _int_limit(value) -> int | None:
+    """An admin limit: None = none set; -1 = no limit; else at least 1."""
+    value = int(value) if value else None
+    if value == -1:
+        return None
+    return max(1, value) if value is not None else None
+
+
+async def continue_subagent(
+    subagent_id: str,
+    task: str,
+    context: str,
+    *,
+    title: str = '',
+    request: Request,
+    user_data: dict,
+    metadata: dict,
+    parent_chat_id: str,
+    parent_message_id: str | None,
+) -> str:
+    """fork (opencode-style): give a sub-agent of this chat a follow-up in its own chat, with its own work and type.
+    A sub-agent still at work reads it between its steps and its report answers it; an idle one starts a new run,
+    which waits for a slot like a new sub-agent and reports like one."""
+    task = (task or '').strip()
+    if not task:
+        return 'Error: task must not be empty.'
+    if not is_saved_chat_id(parent_chat_id) or metadata.get('automation_id') or not user_data.get('id'):
+        return 'Error: a sub-agent can only be continued from a saved chat.'
+    user = UserModel(**user_data)
+    child = await Chats.get_chat_by_id_and_user_id(str(subagent_id), user.id)
+    meta = (child.meta or {}) if child else {}
+    if not child or meta.get('type') != 'subagent' or meta.get('parent_chat_id') != parent_chat_id:
+        return (
+            f'Error: this chat has no sub-agent {subagent_id}. Use the subagent_chat_id a delegate_task result '
+            'gave, or omit subagent_id to start a new sub-agent.'
+        )
+    child_id = child.id
+    if await ChatMessages.get_chat_ids_with_pending_approval([child_id]):
+        return 'Error: that sub-agent is waiting for the user to approve a tool call.'
+    try:
+        run = await chat_run_settings(request, user, child)
+    except Exception as exc:
+        return f'Error: the sub-agent cannot be continued: {getattr(exc, "detail", exc)}'
+    model_id = run['model_id']
+    lead_run = await _lead_run(request, metadata, user.id, parent_chat_id, True)
+    config = await Config.get_many('subagents.max_async', 'subagents.max_output')
+    max_async = _int_limit(config.get('subagents.max_async'))
+    max_output = config.get('subagents.max_output')
+    max_output = int(max_output) if max_output else None
+    title = ' '.join((title or '').split())[:60] or child.title
+    content = f'Follow-up from the lead agent:\n{task}' + (f'\n\n## Context\n{context}' if context else '')
+
+    async def run_continuation(continuation_id: str, queued: bool) -> dict:
+        from open_webui.socket.main import sio
+
+        started_at = time.time()
+        cancelled = False
+        try:
+            async with _background_lock:
+                _queued_chat_ids.add(child_id)
+            if queued:
+                try:
+                    await sio.emit(
+                        'events',
+                        {'chat_id': parent_chat_id, 'data': {'type': 'chat:children'}},
+                        room=f'user:{user.id}',
+                    )
+                except Exception:
+                    pass
+            await _take_slot(request, continuation_id, model_id, max_async)
+            async with _background_lock:
+                _queued_chat_ids.discard(child_id)
+            started_at = time.time()
+            # A reply the user started in its chat ends first.
+            while await _other_tasks(request, child_id, continuation_id):
+                await asyncio.sleep(1)
+            current = await Chats.get_chat_by_id(child_id)
+            reply_id = await insert_internal_message(
+                request,
+                user,
+                child_id,
+                current.current_message_id if current else None,
+                content,
+                {'type': 'message'},
+                run,
+            )
+            if not reply_id:
+                raise RuntimeError('The sub-agent chat has no reply to continue.')
+            await process_pending_internal_messages(request, child_id, user.id, run, reply_id=reply_id)
+            if any(
+                is_read_while_working(meta)
+                for meta in await ChatMessages.get_pending_message_metas(child_id, reply_id)
+            ):
+                raise RuntimeError('The sub-agent could not start on the follow-up.')
+            message = await _wait_for_child(request, user, child_id, reply_id, run, continuation_id)
+            result = _reply_result(message, max_output)
+        except asyncio.CancelledError:
+            result = {'status': 'interrupted', 'summary': '', 'error': 'cancelled'}
+            cancelled = True
+        except Exception as exc:
+            result = {'status': 'error', 'summary': '', 'error': str(exc)}
+        finally:
+            await _leave_background(continuation_id, child_id)
+            await _release_waiter(child_id, continuation_id)
+            try:
+                await sio.emit(
+                    'events',
+                    {'chat_id': parent_chat_id, 'data': {'type': 'chat:children'}},
+                    room=f'user:{user.id}',
+                )
+            except Exception:
+                pass
+
+        await insert_internal_message(
+            request,
+            user,
+            parent_chat_id,
+            parent_message_id,
+            _report_text(
+                continuation_id,
+                title,
+                f'(follow-up) {task}',
+                context,
+                child_id,
+                result,
+                f'{time.time() - started_at:.1f}s',
+            ),
+            {'type': 'subagent', 'delegation_id': continuation_id, 'subagent_chat_id': child_id},
+            lead_run,
+        )
+        if cancelled:
+            raise asyncio.CancelledError
+        return result
+
+    async with _follow_lock(child_id):
+        if child_id in _child_waiters:
+            # Still at work (or waiting for its slot): it reads the follow-up between its steps.
+            await insert_internal_message(
+                request, user, child_id, child.current_message_id, content, {'type': 'message'}, run
+            )
+            status, continuation_id = 'joined', _child_waiters[child_id]
+        else:
+            capacity = await get_subagent_capacity(request, model_id, max_async)
+            key = engine_key(request, model_id)
+            async with _background_lock:
+                waiting = sum(1 for _, model in _background_queue if model == key)
+                queued = capacity is not None and _background_running(key) + waiting >= capacity
+            continuation_id = f'deleg_{uuid4().hex[:8]}'
+            _child_waiters[child_id] = continuation_id
+            try:
+                await create_task(
+                    request.app.state.redis,
+                    run_continuation(continuation_id, queued),
+                    id=child_id,
+                    task_id=continuation_id,
+                )
+            except Exception as exc:
+                _child_waiters.pop(child_id, None)
+                return f'Error: {exc}'
+            status = 'queued' if queued else 'dispatched'
+
+    return JSONCodec.dumps(
+        {
+            'status': status,  # joined = it was still at work and answers this in the report it sends anyway
+            'delegation_id': continuation_id,
+            'subagent_chat_id': child_id,
+            'mode': 'background',
+            'task': task,
+            'note': 'Its report starts your next reply. Do only work you did not delegate, then end this reply '
+            'with one line on what is running. Answer in full once every report is in. '
+            'Do not check on it, ask for it or set a timer.',
+        },
+        ensure_ascii=False,
+    )
 
 
 async def delegate(
@@ -665,6 +1041,7 @@ async def delegate(
     agent: str = 'general',
     file_ids: list[str] | None = None,
     model_id: str | None = None,
+    subagent_id: str | None = None,
     request: Request,
     user_data: dict,
     metadata: dict,
@@ -673,6 +1050,18 @@ async def delegate(
 ) -> str:
     global _foreground_semaphore
 
+    if subagent_id:  # fork: continue that sub-agent in its own chat
+        return await continue_subagent(
+            subagent_id,
+            task,
+            context,
+            title=title,
+            request=request,
+            user_data=user_data,
+            metadata=metadata,
+            parent_chat_id=parent_chat_id,
+            parent_message_id=parent_message_id,
+        )
     task = task.strip()
     if not task:
         return 'Error: task must not be empty.'
@@ -713,27 +1102,7 @@ async def delegate(
     # A channel can't be continued later, and an automation's run ends with its reply.
     background = is_saved_chat_id(parent_chat_id) and not metadata.get('automation_id')
 
-    features = copy.deepcopy(metadata.get('features') or {})
-    if (
-        background
-        and features.get('code_interpreter')
-        and await Config.get('code_interpreter.engine', 'pyodide') != 'jupyter'
-    ):
-        features.pop('code_interpreter')
-    folder_id = await Chats.get_chat_folder_id(parent_chat_id, user_data['id']) or metadata.get('folder_id')
-    run = {
-        'model_id': metadata.get('model_id') or (metadata.get('model') or {}).get('id'),
-        'session_id': metadata.get('session_id'),
-        'tool_ids': copy.deepcopy(metadata.get('tool_ids') or []),
-        'skill_ids': copy.deepcopy(metadata.get('skill_ids') or []),
-        'chat_context': copy.deepcopy(metadata.get('chat_context') or {}),
-        'filter_ids': copy.deepcopy(metadata.get('filter_ids') or []),
-        'machine_id': metadata.get('machine_id'),
-        'features': features,
-        'files': copy.deepcopy(metadata.get('files') or []),
-        'variables': copy.deepcopy(metadata.get('variables') or {}),
-        'folder_id': folder_id,
-    }
+    run = await _lead_run(request, metadata, user_data['id'], parent_chat_id, background)
     if not run.get('model_id'):
         return 'Error: model context is required.'
     if model_id:
@@ -913,62 +1282,31 @@ async def delegate(
             }
             if machine_id_of(run):
                 form_data['machine_id'] = machine_id_of(run)
-            await request.app.state.CHAT_COMPLETION_HANDLER(child_request, form_data, user=user)
-            # Messages sent to it meanwhile are answered in a later reply, and the user's decision on a tool approval
-            # continues a paused one.
-            while True:
-                child = await Chats.get_chat_by_id(chat_id)
-                reply_id = child.current_message_id if child else reply_id
-                message = await Chats.get_message_by_id_and_message_id(chat_id, reply_id)
-                if not message or message.get('done') is not False:
-                    break
-                if metadata.get('automation_id') and has_pending_tool_approval(message.get('output')):
-                    break
-                await asyncio.sleep(1)
-            if not message:
-                return {
-                    'status': 'error',
-                    'summary': '',
-                    'error': 'Sub-agent chat or completion message no longer exists.',
-                }
-
-            summary = message.get('content') or ''
-            if isinstance(summary, list):
-                summary = ''.join(
-                    str(item.get('text', ''))
-                    for item in summary
-                    if isinstance(item, dict) and item.get('type') == 'text'
-                )
-            if not summary:
-                summary = ''.join(
-                    str(part.get('text', ''))
-                    for item in message.get('output') or []
-                    if item.get('type') == 'message'
-                    for part in item.get('content') or []
-                    if part.get('type') == 'output_text'
-                )
-            if max_output is not None and len(summary) > max_output:
-                summary = f'{summary[:max_output]}\n\n[output truncated]'
-            error = message.get('error')
-            if isinstance(error, dict):
-                error = error.get('content') or 'Sub-agent failed.'
-            # Still paused: an automation has no one to approve it.
-            pending = next(
-                (item for item in message.get('output') or [] if item.get('status') == 'pending'),
-                None,
-            )
-            if not error and pending and message.get('done') is False:
-                return {
-                    'status': 'waiting',
-                    'summary': summary,
-                    'error': f'Sub-agent has not finished. It is waiting for the user to approve {pending.get("name")}',
-                }
-            return {
-                'status': 'error' if error else 'completed',
-                'summary': summary or ('Sub-agent produced no output.' if not error else ''),
-                'error': error,
+            # fork: what a follow-up turn runs with (continue-by-id); read first: the handler takes keys out
+            keys = ('session_id', 'tool_ids', 'skill_ids', 'filter_ids', 'features', 'files', 'variables')
+            child_run = copy.deepcopy({key: form_data[key] for key in keys}) | {
+                'model_id': model_id,
+                'machine_id': machine_id_of(run),
+                'chat_context': {
+                    'messages': system_messages,
+                    'params': chat_context.get('params') or {},
+                    'chat_variables': chat_context.get('chat_variables'),
+                },
             }
+            await request.app.state.CHAT_COMPLETION_HANDLER(child_request, form_data, user=user)
+            # fork: the newest reply, with every follow-up sent meanwhile answered
+            message = await _wait_for_child(
+                request,
+                user,
+                chat_id,
+                reply_id,
+                child_run,
+                delegation_id,
+                automation=bool(metadata.get('automation_id')),
+            )
+            return _reply_result(message, max_output)
         except asyncio.CancelledError:
+            reply_id = await _current_reply_id(chat_id, reply_id)
             await Chats.upsert_message_to_chat_by_id_and_message_id(
                 chat_id,
                 reply_id,
@@ -976,6 +1314,7 @@ async def delegate(
             )
             raise
         except Exception as exc:
+            reply_id = await _current_reply_id(chat_id, reply_id)
             await Chats.upsert_message_to_chat_by_id_and_message_id(
                 chat_id,
                 reply_id,
@@ -983,6 +1322,7 @@ async def delegate(
             )
             raise
         finally:
+            await _release_waiter(chat_id, delegation_id)
             if background:
                 await _leave_background(delegation_id, chat_id)
             elif foreground_semaphore:
@@ -1038,46 +1378,15 @@ async def delegate(
             result = {'status': 'error', 'summary': '', 'error': str(exc)}
         finally:
             await _leave_background(delegation_id, chat_id)  # fork: never leaves a slot or queue entry behind
+            await _release_waiter(chat_id, delegation_id)
 
         duration = f'{time.time() - started_at:.1f}s'
-        lines = [
-            f'[ASYNC SUBAGENT COMPLETE - {delegation_id}]',
-            (
-                'A background subagent you dispatched earlier has finished. '
-                'If other sub-agents are still running, reply with one line. '
-                'Otherwise answer in full using every report.'
-            ),
-            '',
-            f'Title: {title}',
-            f'Original task: {task}',
-        ]
-        if context:
-            lines.append(f'Context provided: {context}')
-        lines.extend(
-            [
-                f'Subagent chat: {chat_id}',
-                f'Status: {result.get("status", "completed")}   Duration: {duration}',
-                '--- RESULT ---',
-            ]
-        )
-        if result.get('status') == 'completed':
-            lines.append(result.get('summary') or 'Subagent completed without a final summary.')
-        elif result.get('status') == 'interrupted':
-            lines.append('The subagent was interrupted before completing.')
-            if result.get('summary'):
-                lines.extend(['Partial output:', result['summary']])
-        else:
-            detail = f' {result.get("error")}' if result.get('error') else ''
-            lines.append(f'The subagent did not complete successfully.{detail}')
-            if result.get('summary'):
-                lines.extend(['Partial output:', result['summary']])
-
         await insert_internal_message(
             request,
             user,
             parent_chat_id,
             parent_message_id,
-            '\n'.join(lines),
+            _report_text(delegation_id, title, task, context, chat_id, result, duration),
             {'type': 'subagent', 'delegation_id': delegation_id, 'subagent_chat_id': chat_id},
             run,
         )
@@ -1086,13 +1395,16 @@ async def delegate(
         return result
 
     try:
-        _, child_task = await create_task(
-            request.app.state.redis,
-            run_background() if background else run_reserved(),
-            id=chat_id,
-            task_id=delegation_id,
-        )
+        async with _follow_lock(chat_id):  # fork: a follow-up for it (continue-by-id) joins this run
+            _child_waiters[chat_id] = delegation_id
+            _, child_task = await create_task(
+                request.app.state.redis,
+                run_background() if background else run_reserved(),
+                id=chat_id,
+                task_id=delegation_id,
+            )
     except Exception as exc:
+        _child_waiters.pop(chat_id, None)
         if background:
             await _leave_background(delegation_id, chat_id)
         elif foreground_semaphore:

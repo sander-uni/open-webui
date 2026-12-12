@@ -37,6 +37,7 @@
 	let showTask = false;
 	let history: { messages: Record<string, SubagentMessage>; currentId: string | null } | null = null;
 	let chatUpdatedAt: number | null = null;
+	let chatTitle = ''; // the sub-agent's own title: a follow-up card shows it
 	let loaded = false;
 	let missing = false; // the chat is gone (deleted)
 	let stopping = false;
@@ -45,6 +46,7 @@
 	let stick = true;
 
 	$: args = parseSubagentArgs(call);
+	$: title = (args.followUp && chatTitle) || args.title;
 	$: dispatch = parseDispatch(result);
 	$: chatId = dispatch.chatId;
 	$: messages = threadMessages(history);
@@ -84,6 +86,7 @@
 			if (id === chatId && chat) {
 				history = chat.chat?.history ?? null;
 				chatUpdatedAt = typeof chat.updated_at === 'number' ? chat.updated_at : null;
+				chatTitle = typeof chat.title === 'string' ? chat.title : '';
 				loaded = true;
 				missing = false;
 			} else if (id === chatId && gone) {
@@ -189,7 +192,7 @@
 	};
 
 	const open = () => {
-		if (chatId) appLayout?.openPageTab?.({ href: `/c/${chatId}`, label: args.title || 'Sub-agent' });
+		if (chatId) appLayout?.openPageTab?.({ href: `/c/${chatId}`, label: title || 'Sub-agent' });
 	};
 
 	const stateLabel = (state: SubagentState) =>
@@ -239,7 +242,10 @@
 				<span class="size-2 rounded-sm bg-base-400 dark:bg-base-500"></span>
 			{/if}
 		</span>
-		<span dir="auto" class="shrink-0 max-w-[45%] truncate font-medium">{args.title || $i18n.t('Sub-agent')}</span>
+		<span dir="auto" class="shrink-0 max-w-[45%] truncate font-medium">{title || $i18n.t('Sub-agent')}</span>
+		{#if args.followUp}
+			<span class="shrink-0 text-xs text-base-400 dark:text-base-500">{$i18n.t('follow-up')}</span>
+		{/if}
 		<span dir="auto" class="min-w-0 flex-1 truncate text-base-400 dark:text-base-500">{activityText}</span>
 		{#if steps}
 			<span class="hidden shrink-0 text-xs tabular-nums text-base-400 dark:text-base-500 sm:inline"

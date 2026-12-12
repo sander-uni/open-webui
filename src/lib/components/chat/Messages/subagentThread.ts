@@ -3,7 +3,8 @@ import { getMessageText, getToolResultText, type OutputItem } from './structured
 
 export type SubagentState = 'starting' | 'queued' | 'running' | 'waiting' | 'done' | 'failed' | 'stopped';
 
-export type SubagentArgs = { title: string; task: string };
+// followUp: the call continues a sub-agent (subagent_id) instead of starting one
+export type SubagentArgs = { title: string; task: string; followUp: boolean };
 
 export type SubagentMessage = {
 	id: string;
@@ -30,11 +31,13 @@ export function parseSubagentArgs(call: OutputItem): SubagentArgs {
 		const raw = String(call.arguments ?? '');
 		const title = raw.match(/"title"\s*:\s*"((?:[^"\\]|\\.)*)"/)?.[1] ?? '';
 		const task = raw.match(/"task"\s*:\s*"((?:[^"\\]|\\.)*)/)?.[1] ?? '';
-		args = { title, task };
+		const subagent_id = raw.match(/"subagent_id"\s*:\s*"([^"]+)/)?.[1] ?? '';
+		args = { title, task, subagent_id };
 	}
 	const task = typeof args.task === 'string' ? args.task : '';
 	const title = typeof args.title === 'string' && args.title.trim() ? args.title : task;
-	return { title: title.replace(/\s+/g, ' ').trim().slice(0, 80), task };
+	const followUp = typeof args.subagent_id === 'string' && args.subagent_id.trim() !== '';
+	return { title: title.replace(/\s+/g, ' ').trim().slice(0, 80), task, followUp };
 }
 
 /** The dispatch result: the sub-agent's chat, whether it waits for a slot, or why it did not start. */

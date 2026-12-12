@@ -1916,6 +1916,7 @@ async def delegate_task(
     agent: str = 'general',
     file_ids: list[str] | None = None,
     model_id: str | None = None,
+    subagent_id: str | None = None,
     __request__: Request = None,
     __user__: dict = None,
     __metadata__: dict = None,
@@ -1924,7 +1925,8 @@ async def delegate_task(
 ) -> str:
     """
     Delegate focused work to a parallel sub-agent using the current tools. Do not redo that work yourself; answer once
-    its report is in.
+    its report is in. To give a sub-agent you started in this chat a follow-up, pass its subagent_chat_id as
+    subagent_id: it goes on in its own chat with what it already did and knows.
 
     :param task: The specific task for the sub-agent to complete
     :param title: A short name for the task, 3 to 6 words
@@ -1933,6 +1935,8 @@ async def delegate_task(
     :param file_ids: Attached file IDs the sub-agent needs. Use this for images or files;
         do not put file IDs only in context.
     :param model_id: ID of an available sub-agent model. Omit to use the current model
+    :param subagent_id: The subagent_chat_id of a sub-agent of this chat, to continue it; task is then the follow-up
+        (agent, file_ids and model_id are ignored). Omit to start a new sub-agent
     :return: The sub-agent's chat ID
     """
     if __request__ is None:
@@ -1949,6 +1953,7 @@ async def delegate_task(
         agent=agent,
         file_ids=file_ids,
         model_id=model_id,
+        subagent_id=subagent_id,
         request=__request__,
         user_data=__user__ or {},
         metadata=__metadata__ or {},
@@ -1973,9 +1978,7 @@ async def send_message(
     :param message: The message. The other chat cannot see this one, so include what it needs
     :return: Whether the message was sent
     """
-    from open_webui.utils.automations import _resolve_model_defaults
-    from open_webui.utils.subagents import insert_internal_message
-    from open_webui.utils.tool_approval import build_tool_approval_resume_payload
+    from open_webui.utils.subagents import chat_run_settings, insert_internal_message
 
     user = UserModel(**__user__)
     chat = await Chats.get_chat_by_id_and_user_id(chat_id, user.id)
@@ -1985,10 +1988,7 @@ async def send_message(
         return 'Error: that chat is waiting for the user.'
 
     try:
-        settings = await build_tool_approval_resume_payload(chat_id, chat.current_message_id, chat=chat)
-        defaults = await _resolve_model_defaults(__request__.app, settings['model'])
-        ui = ((await Users.get_user_by_id(user.id)).settings or UserSettings()).ui or {}
-        settings['params'] = {**(ui.get('params') or {}), **(chat.chat.get('params') or {})}
+        run = await chat_run_settings(__request__, user, chat)  # fork: shared with continuing a sub-agent
         title = (await Chats.get_chat_title_by_id(__chat_id__) or '').replace('"', "'")
         await insert_internal_message(
             __request__,
@@ -1997,13 +1997,7 @@ async def send_message(
             chat.current_message_id,
             f'<message from="{__chat_id__}" title="{title}">\n{message.strip()}\n</message>',
             {'type': 'message'},
-            {
-                **settings,
-                **defaults,
-                'model_id': settings['model'],
-                'machine_id': machine_id_of(chat.chat) or defaults.get('machine_id'),
-                'chat_context': {key: settings[key] for key in ('messages', 'params', 'chat_variables')},
-            },
+            run,
         )
     except HTTPException as exc:
         return f'Error: {exc.detail}'
