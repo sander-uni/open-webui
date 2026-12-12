@@ -105,6 +105,16 @@ function shortArgument(call: OutputItem): string {
 	return typeof first === 'string' ? first.replace(/\s+/g, ' ').trim() : '';
 }
 
+/** The first line of a reply as plain text: no list, heading or quote marks, bold or code ticks. */
+export function plainLine(text: string): string {
+	const line = text.split('\n').find((entry) => entry.trim()) ?? text;
+	return line
+		.trim()
+		.replace(/^(?:#{1,6}\s+|>\s*|[-*+]\s+|\d+[.)]\s+)+/, '')
+		.replace(/\*\*|`/g, '')
+		.trim();
+}
+
 /** One line on what the sub-agent does now (or did last). */
 export function latestActivity(messages: SubagentMessage[]): { kind: string; text: string } {
 	const last = messages[messages.length - 1];
@@ -128,12 +138,12 @@ export function latestActivity(messages: SubagentMessage[]): { kind: string; tex
 		}
 		if (item.type === 'message') {
 			const text = getMessageText(item).trim();
-			if (text) return { kind: 'text', text: text.split('\n').find((line) => line.trim()) ?? text };
+			if (text) return { kind: 'text', text: plainLine(text) };
 		}
 		if (item.type === 'reasoning') return { kind: 'thinking', text: '' };
 	}
 	const content = typeof last.content === 'string' ? last.content.trim() : '';
-	if (content) return { kind: 'text', text: content.split('\n').find((line) => line.trim()) ?? content };
+	if (content) return { kind: 'text', text: plainLine(content) };
 	return { kind: last.done === false ? 'thinking' : 'none', text: '' };
 }
 

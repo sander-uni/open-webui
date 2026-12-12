@@ -5,6 +5,7 @@ import {
 	latestActivity,
 	parseDispatch,
 	parseSubagentArgs,
+	plainLine,
 	subagentState,
 	threadMessages,
 	workedSeconds
@@ -18,6 +19,13 @@ const result = (text: string) => ({
 });
 
 describe('sub-agent threads', () => {
+	it('shows the first line of a reply without markdown marks', () => {
+		expect(plainLine('Count: **16 primes** between 1000 and 1100.')).toBe('Count: 16 primes between 1000 and 1100.');
+		expect(plainLine('\n## Result\nmore')).toBe('Result');
+		expect(plainLine('- `run.py` changed')).toBe('run.py changed');
+		expect(plainLine('1. my_file__init__.py stays')).toBe('my_file__init__.py stays');
+	});
+
 	it('reads title and task, also while the arguments still stream', () => {
 		expect(
 			parseSubagentArgs({ type: 'function_call', arguments: '{"task":"Do x","title":"Number 1"}' })
