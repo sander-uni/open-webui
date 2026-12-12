@@ -104,6 +104,18 @@ export function runMessages(
 	return { messages: own, latest: run === runId || !seen.has(runId) };
 }
 
+/** A follow-up run that ended before its turn began (stopped while queued, or failed): the chat's meta.runs says so. */
+export function runOutcome(
+	runs: unknown,
+	runId: string
+): { state: SubagentState; error: string } | null {
+	const entry = runId && runs && typeof runs === 'object' ? (runs as Record<string, any>)[runId] : null;
+	if (!entry || typeof entry !== 'object') return null;
+	if (entry.state === 'failed') return { state: 'failed', error: String(entry.error ?? '') };
+	if (entry.state === 'stopped') return { state: 'stopped', error: '' };
+	return null;
+}
+
 export function isChatId(value: string): boolean {
 	return CHAT_ID.test(value);
 }

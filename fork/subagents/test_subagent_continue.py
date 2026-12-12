@@ -21,6 +21,10 @@ USER = {'id': 'u1', 'name': 'Owner', 'email': 'o@example.invalid', 'role': 'admi
 OWNER = SimpleNamespace(id='u1')
 
 
+def reply(message_id, parent_id, done=True, content='x'):
+    return {'id': message_id, 'parentId': parent_id, 'role': 'assistant', 'done': done, 'content': content}
+
+
 def request():
     return SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(MODELS={}, redis=None)))
 
@@ -70,6 +74,17 @@ def world(monkeypatch):
         async def get_message_by_id_and_message_id(chat_id, message_id):
             return w.messages.get(message_id)
 
+        @staticmethod
+        async def get_messages_map_by_chat_id(chat_id):
+            messages = {key: dict(value) for key, value in w.messages.items()}
+            for reply_id, metas in w.pending.items():
+                for index, meta in enumerate(metas):
+                    message_id = f'pending-{reply_id}-{index}'
+                    messages[message_id] = {
+                        'id': message_id, 'role': 'user', 'parentId': reply_id, 'childrenIds': [], 'meta': meta
+                    }
+            return messages
+
     class ChatMessages:
         @staticmethod
         async def get_chat_ids_with_pending_approval(ids):
@@ -107,7 +122,7 @@ def world(monkeypatch):
         w.processed.append((chat_id, reply_id))
         w.pending.pop(reply_id, None)
         # the follow-up turn: a new reply that finishes at once
-        w.messages['r2'] = {'id': 'r2', 'role': 'assistant', 'done': True, 'content': 'follow-up answer'}
+        w.messages['r2'] = reply('r2', 'r1', done=True, content='follow-up answer')
         w.current = 'r2'
 
     async def create(_redis, coroutine, id=None, task_id=None):
@@ -275,7 +290,7 @@ def test_wait_leaves_it_to_the_reply_that_is_still_ending(world):
         assert world.processed == [] and not waiter.done()
         # the ending reply answers it itself
         world.pending.pop('r1')
-        world.messages['r2'] = {'id': 'r2', 'role': 'assistant', 'done': True, 'content': 'x'}
+        world.messages['r2'] = reply('r2', 'r1', done=True, content='x')
         world.current = 'r2'
         return await waiter
 
@@ -293,36 +308,35 @@ def test_wait_does_not_report_an_old_reply_when_the_next_one_started_meanwhile(w
     """Sol r2: the reply that just ended took the follow-up and started the next reply between the waiter's reads."""
     sa._child_waiters[CHILD] = 'deleg_first'
     calls = {'n': 0}
-    original = sa.ChatMessages.get_pending_message_metas
+    original = sa.Chats.get_messages_map_by_chat_id
 
-    async def pending(chat_id, reply_id):
+    async def messages_map(chat_id):
         calls['n'] += 1
+        result = await original(chat_id)  # read before the next reply exists: nothing pending
         if calls['n'] == 1:  # taken meanwhile: the next reply exists, running, then done
-            world.messages['r2'] = {'id': 'r2', 'role': 'assistant', 'done': False, 'content': ''}
+            world.messages['r2'] = reply('r2', 'r1', done=False)
             world.current = 'r2'
 
             async def finish():
                 await asyncio.sleep(0)
-                world.messages['r2'] = {'id': 'r2', 'role': 'assistant', 'done': True, 'content': 'answer 2'}
+                world.messages['r2'] = reply('r2', 'r1', content='answer 2')
 
             asyncio.ensure_future(finish())
-        return await original(chat_id, reply_id)
-
-    world_pending = pending
+        return result
 
     async def scenario():
-        sa.ChatMessages.get_pending_message_metas = world_pending
+        sa.Chats.get_messages_map_by_chat_id = messages_map
         try:
             return await sa._wait_for_child(request(), OWNER, CHILD, 'r1', {}, 'deleg_first')
         finally:
-            sa.ChatMessages.get_pending_message_metas = original
+            sa.Chats.get_messages_map_by_chat_id = original
 
     assert asyncio.run(scenario())['id'] == 'r2'
 
 
 def test_wait_answers_a_follow_up_left_under_an_earlier_reply(world):
     """Gemini r2: the user's own queued message was answered first; the follow-up still waits under the older reply."""
-    world.messages['r2'] = {'id': 'r2', 'role': 'assistant', 'done': True, 'content': 'answer to the user'}
+    world.messages['r2'] = reply('r2', 'r1', done=True, content='answer to the user')
     world.current = 'r2'
     world.pending['r1'] = [{'internal': True, 'type': 'message', 'status': 'pending'}]
     sa._child_waiters[CHILD] = 'deleg_c'
@@ -330,7 +344,7 @@ def test_wait_answers_a_follow_up_left_under_an_earlier_reply(world):
     async def process(_request, chat_id, _user_id, _run, reply_id=None):
         world.processed.append((chat_id, reply_id))
         world.pending.pop(reply_id, None)
-        world.messages['r3'] = {'id': 'r3', 'role': 'assistant', 'done': True, 'content': 'follow-up answer'}
+        world.messages['r3'] = reply('r3', 'r2', done=True, content='follow-up answer')
         world.current = 'r3'
 
     sa.process_pending_internal_messages = process
@@ -345,7 +359,7 @@ def test_stopping_a_follow_up_run_marks_its_reply_stopped(world, monkeypatch):
     async def upsert(chat_id, message_id, data):
         marked.append((chat_id, message_id, data))
 
-    world.messages['r2'] = {'id': 'r2', 'role': 'assistant', 'done': False, 'content': ''}
+    world.messages['r2'] = reply('r2', 'r1', done=False, content='')
     monkeypatch.setattr(sa.Chats, 'upsert_message_to_chat_by_id_and_message_id', staticmethod(upsert), raising=False)
 
     async def process(_request, chat_id, _user_id, _run, reply_id=None):
@@ -393,7 +407,7 @@ def test_a_type_from_a_removed_file_falls_back_to_explore(monkeypatch):
 
 
 def test_a_follow_up_run_gets_the_leads_tools_and_features(world, monkeypatch):
-    """Gemini r2: a sub-agent's replies do not keep its tools/features; the follow-up takes the lead's, like a new one."""
+    """Gemini r2: its replies keep no tools/features; the follow-up takes the lead's, like a new sub-agent."""
     seen = []
 
     async def lead_run(*_args):
@@ -403,7 +417,7 @@ def test_a_follow_up_run_gets_the_leads_tools_and_features(world, monkeypatch):
     async def process(_request, chat_id, _user_id, run, reply_id=None):
         seen.append(run)
         world.pending.pop(reply_id, None)
-        world.messages['r2'] = {'id': 'r2', 'role': 'assistant', 'done': True, 'content': 'ok'}
+        world.messages['r2'] = reply('r2', 'r1', done=True, content='ok')
         world.current = 'r2'
 
     monkeypatch.setattr(sa, '_lead_run', lead_run)
@@ -417,3 +431,65 @@ def test_a_follow_up_run_gets_the_leads_tools_and_features(world, monkeypatch):
     run = seen[0]
     assert run['tool_ids'] == ['comfyui'] and run['skill_ids'] == ['s1'] and run['features'] == {'web_search': True}
     assert run['variables'] == {'x': 1} and run['files'] == [] and run['model_id'] == 'm'
+
+
+
+def test_wait_finds_a_follow_up_under_a_reply_it_never_saw(world):
+    """Sol r3: a reply started and ended between two polls; the follow-up waits under it, not under a reply seen."""
+    world.messages['r2'] = reply('r2', 'r1', done=True, content='quick')
+    world.messages['r3'] = reply('r3', 'r2', done=True, content='newest')
+    world.current = 'r3'
+    world.pending['r2'] = [{'internal': True, 'type': 'message', 'status': 'pending'}]
+    sa._child_waiters[CHILD] = 'deleg_first'
+
+    async def process(_request, chat_id, _user_id, _run, reply_id=None):
+        world.processed.append((chat_id, reply_id))
+        world.pending.pop(reply_id, None)
+        world.messages['r4'] = reply('r4', 'r3', done=True, content='answer')
+        world.current = 'r4'
+
+    sa.process_pending_internal_messages = process
+    message = asyncio.run(sa._wait_for_child(request(), OWNER, CHILD, 'r1', {}, 'deleg_first'))
+    assert world.processed == [(CHILD, 'r2')] and message['id'] == 'r4'
+
+
+def test_wait_ignores_follow_ups_from_before_its_run(world):
+    world.messages['r0'] = {'id': 'r0', 'role': 'assistant', 'done': True, 'content': 'older run'}
+    world.messages['r1']['parentId'] = 'r0'
+    world.pending['r0'] = [{'internal': True, 'type': 'message', 'status': 'pending'}]
+    message = asyncio.run(sa._wait_for_child(request(), OWNER, CHILD, 'r1', {}, 'deleg_first'))
+    assert message['id'] == 'r1' and world.processed == []
+
+
+def test_a_follow_up_stopped_while_queued_is_recorded_for_its_card(world, monkeypatch):
+    """Sol r3: no message exists for a run stopped before its turn; the chat keeps its outcome."""
+    outcomes = []
+
+    async def record(chat_id, run_id, outcome):
+        outcomes.append((chat_id, run_id, outcome))
+
+    monkeypatch.setattr(sa, '_set_run_outcome', record)
+    world.capacity = 1
+    sa._background_active['deleg_other'] = 'm'
+
+    async def scenario(steps):
+        result = json.loads(await call())
+        for _ in range(steps):
+            await asyncio.sleep(0)
+        task = next(t for t in asyncio.all_tasks() if t is not asyncio.current_task())
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        for _ in range(5):
+            await asyncio.sleep(0)
+        return result
+
+    result = asyncio.run(scenario(10))  # waiting for its slot
+    assert outcomes == [(CHILD, result['delegation_id'], {'state': 'stopped'})]
+    assert world.processed == [] and 'Status: interrupted' in world.inserted[-1][1]
+    assert CHILD not in sa._queued_chat_ids and CHILD not in sa._child_waiters
+
+    outcomes.clear()
+    result = asyncio.run(scenario(0))  # stopped before its first step: its own cleanup never runs
+    assert outcomes == [(CHILD, result['delegation_id'], {'state': 'stopped'})]
+    assert CHILD not in sa._child_waiters  # a later follow-up starts a new run instead of joining a gone one

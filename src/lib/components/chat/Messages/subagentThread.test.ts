@@ -8,6 +8,7 @@ import {
 	parseSubagentArgs,
 	plainLine,
 	runMessages,
+	runOutcome,
 	subagentState,
 	threadMessages,
 	workedSeconds
@@ -54,6 +55,15 @@ describe('sub-agent threads', () => {
 			dispatchRunId(result(JSON.stringify({ status: 'joined', delegation_id: 'deleg_1', subagent_chat_id: CHAT })))
 		).toBe('deleg_1');
 		expect(dispatchRunId(result(`Subagent chat: ${CHAT}`))).toBe('');
+	});
+
+	it('reads a follow-up run that ended before its turn from the chat', () => {
+		const runs = { deleg_2: { state: 'stopped' }, deleg_3: { state: 'failed', error: 'boom' } };
+		expect(runOutcome(runs, 'deleg_2')).toEqual({ state: 'stopped', error: '' });
+		expect(runOutcome(runs, 'deleg_3')).toEqual({ state: 'failed', error: 'boom' });
+		expect(runOutcome(runs, 'deleg_1')).toBeNull();
+		expect(runOutcome(null, 'deleg_2')).toBeNull();
+		expect(runOutcome(runs, '')).toBeNull();
 	});
 
 	it('counts a run from its first reply to its own end', () => {

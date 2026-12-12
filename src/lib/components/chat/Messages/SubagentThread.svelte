@@ -18,6 +18,7 @@
 		parseDispatch,
 		parseSubagentArgs,
 		runMessages,
+		runOutcome,
 		subagentState,
 		threadMessages,
 		workedSeconds,
@@ -41,6 +42,7 @@
 	let chatUpdatedAt: number | null = null;
 	let chatTitle = ''; // the sub-agent's own title: a follow-up card shows it
 	let firstRunId = ''; // the delegation id of the chat's first run (a follow-up run has its own)
+	let runs: unknown = null; // the chat's meta.runs: follow-up runs that ended before their turn
 	let loaded = false;
 	let missing = false; // the chat is gone (deleted)
 	let stopping = false;
@@ -55,9 +57,10 @@
 	// This card's run only: a chat continued later has more runs, each with its own card.
 	$: run = runMessages(threadMessages(history), dispatchRunId(result), firstRunId);
 	$: messages = run.messages;
+	$: outcome = runOutcome(runs, dispatchRunId(result));
 	$: ({ state, error } = missing
 		? { state: 'failed' as SubagentState, error: $i18n.t('This sub-agent chat no longer exists.') }
-		: subagentState(dispatch, run.latest ? child?.status : 'done', messages, loaded));
+		: (outcome ?? subagentState(dispatch, run.latest ? child?.status : 'done', messages, loaded)));
 	$: onState(state);
 	$: busy = state === 'running' || state === 'queued' || state === 'starting';
 	$: activity = latestActivity(messages);
@@ -93,6 +96,7 @@
 				chatUpdatedAt = typeof chat.updated_at === 'number' ? chat.updated_at : null;
 				chatTitle = typeof chat.title === 'string' ? chat.title : '';
 				firstRunId = typeof chat.meta?.delegation_id === 'string' ? chat.meta.delegation_id : '';
+				runs = chat.meta?.runs ?? null;
 				loaded = true;
 				missing = false;
 			} else if (id === chatId && gone) {

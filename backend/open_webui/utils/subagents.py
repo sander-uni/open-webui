@@ -733,12 +733,10 @@ async def _wait_for_child(
     reply, and the user's decision on a tool approval continues a paused one.
     fork: a follow-up that came in after its last reply is answered in this run too (started here when nothing else
     picks it up), and the chat stops counting as waited on in the same step that finds nothing left to answer."""
-    watched = [reply_id]  # fork: every reply this run followed; a follow-up may wait under any of them
+    first_reply_id = reply_id  # fork: a follow-up may wait under any reply of this run, from here to the newest
     while True:
         child = await Chats.get_chat_by_id(chat_id)
         reply_id = child.current_message_id if child else reply_id
-        if reply_id not in watched:
-            watched.append(reply_id)
         message = await Chats.get_message_by_id_and_message_id(chat_id, reply_id)
         if message and message.get('done') is False:
             # An automation has no one to approve a paused tool call.
@@ -749,21 +747,27 @@ async def _wait_for_child(
         async with _follow_lock(chat_id):
             waiting_under = None
             if message and message.get('done') is True:
-                for watched_id in watched:
-                    if watched_id == reply_id:
-                        entry = message
-                    else:
-                        entry = await Chats.get_message_by_id_and_message_id(chat_id, watched_id)
-                    if (
-                        entry
-                        and entry.get('done') is True
-                        and any(
-                            is_read_while_working(meta)
-                            for meta in await ChatMessages.get_pending_message_metas(chat_id, watched_id)
-                        )
-                    ):
-                        waiting_under = watched_id
-                        break
+                messages = await Chats.get_messages_map_by_chat_id(chat_id) or {}
+                branch = [entry.get('id') for entry in get_message_list(messages, reply_id)]
+                start = branch.index(first_reply_id) if first_reply_id in branch else len(branch) - 1
+                run_replies = {
+                    entry_id
+                    for entry_id in branch[start:]
+                    if (messages.get(entry_id) or {}).get('role') == 'assistant'
+                    and (messages.get(entry_id) or {}).get('done') is True
+                }
+                waiting_under = next(
+                    (
+                        entry.get('parentId')
+                        for entry in messages.values()
+                        if entry.get('role') == 'user'
+                        and entry.get('parentId') in run_replies
+                        and not entry.get('childrenIds')
+                        and (entry.get('meta') or {}).get('status') == 'pending'
+                        and is_read_while_working(entry.get('meta') or {})
+                    ),
+                    None,
+                )
             # The reply that just ended may have taken a follow-up and started the next one meanwhile.
             latest = await Chats.get_chat_by_id(chat_id)
             moved = latest is not None and latest.current_message_id != reply_id
@@ -885,6 +889,32 @@ async def _lead_run(request: Request, metadata: dict, user_id: str, parent_chat_
     }
 
 
+def _release_on_end(task: asyncio.Task, chat_id: str, run_id: str, started: dict, follow_up: bool) -> None:
+    """fork: a run stopped before its first step never runs its own cleanup: give its waiter entry back (else a
+    later follow-up would join a run that is gone) and, for a follow-up run, let its card know it was stopped."""
+
+    def done(_task: asyncio.Task) -> None:
+        if _child_waiters.get(chat_id) == run_id:
+            _child_waiters.pop(chat_id)
+        if follow_up and not started.get('yes') and _task.cancelled():
+            asyncio.ensure_future(_set_run_outcome(chat_id, run_id, {'state': 'stopped'}))
+
+    task.add_done_callback(done)
+
+
+async def _set_run_outcome(chat_id: str, run_id: str, outcome: dict) -> None:
+    """fork: a follow-up run that ended before its turn began leaves no message: the chat's meta keeps its outcome
+    for its thread card (stopped or failed instead of 'still to come')."""
+    try:
+        async with Chats._chat_transaction(chat_id) as (session, chat):
+            if chat:
+                meta = dict(chat.meta or {})
+                meta['runs'] = {**(meta.get('runs') or {}), run_id: outcome}
+                chat.meta = meta
+    except Exception:  # the report to the lead still goes out
+        pass
+
+
 async def _current_reply_id(chat_id: str, fallback: str) -> str:
     child = await Chats.get_chat_by_id(chat_id)
     return (child.current_message_id if child else None) or fallback
@@ -947,9 +977,12 @@ async def continue_subagent(
     title = ' '.join((title or '').split())[:60] or child.title
     content = f'Follow-up from the lead agent:\n{task}' + (f'\n\n## Context\n{context}' if context else '')
 
+    started = {}
+
     async def run_continuation(continuation_id: str, queued: bool) -> dict:
         from open_webui.socket.main import sio
 
+        started['yes'] = True
         started_at = time.time()
         cancelled = False
         reply_id = None
@@ -998,8 +1031,12 @@ async def continue_subagent(
                     await Chats.upsert_message_to_chat_by_id_and_message_id(
                         child_id, current_id, {'done': True, 'error': {'content': 'Sub-agent cancelled.'}}
                     )
+            else:  # stopped while it waited for a slot
+                await asyncio.shield(_set_run_outcome(child_id, continuation_id, {'state': 'stopped'}))
         except Exception as exc:
             result = {'status': 'error', 'summary': '', 'error': str(exc)}
+            if not reply_id:
+                await _set_run_outcome(child_id, continuation_id, {'state': 'failed', 'error': str(exc)})
         finally:
             await _leave_background(continuation_id, child_id)
             await _release_waiter(child_id, continuation_id)
@@ -1058,12 +1095,13 @@ async def continue_subagent(
                 _recent_dispatch[continuation_id] = (key, time.monotonic())
             _child_waiters[child_id] = continuation_id
             try:
-                await create_task(
+                _, run_task = await create_task(
                     request.app.state.redis,
                     run_continuation(continuation_id, queued),
                     id=child_id,
                     task_id=continuation_id,
                 )
+                _release_on_end(run_task, child_id, continuation_id, started, follow_up=True)
             except Exception as exc:
                 _child_waiters.pop(child_id, None)
                 _recent_dispatch.pop(continuation_id, None)
@@ -1458,6 +1496,7 @@ async def delegate(
                 id=chat_id,
                 task_id=delegation_id,
             )
+            _release_on_end(child_task, chat_id, delegation_id, {}, follow_up=False)
     except Exception as exc:
         _child_waiters.pop(chat_id, None)
         if background:
