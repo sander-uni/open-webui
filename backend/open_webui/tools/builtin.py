@@ -1925,8 +1925,9 @@ async def delegate_task(
 ) -> str:
     """
     Launch a sub-agent to handle a complex, multi-step task on its own, in parallel with you (same model; your tools
-    except asking the user, starting sub-agents, timers, changing memory and creating tools or skills). It runs in
-    the background: its report starts your next reply. Do not redo its work; its results can generally be trusted.
+    except asking the user, starting sub-agents, timers, changing memory, creating tools or skills, and media jobs:
+    you run those). It runs in the background: its report starts your next reply. Do not redo its work; its results
+    can generally be trusted. A media job you start pauses your running sub-agents until it ends.
 
     When to use it: work with parts that do not depend on each other (several searches or sources to check, separate
     files or modules to write), or a broad search where you do not yet know where the answer is. Use it on your own

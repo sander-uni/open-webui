@@ -1,7 +1,15 @@
 // fork: what a sub-agent thread shows: its chat from the dispatch result, its state and its latest step.
 import { getMessageText, getToolResultText, type OutputItem } from './structuredOutput';
 
-export type SubagentState = 'starting' | 'queued' | 'running' | 'waiting' | 'done' | 'failed' | 'stopped';
+export type SubagentState =
+	| 'starting'
+	| 'queued'
+	| 'paused'
+	| 'running'
+	| 'waiting'
+	| 'done'
+	| 'failed'
+	| 'stopped';
 
 // followUp: the call continues a sub-agent (subagent_id) instead of starting one
 export type SubagentArgs = { title: string; task: string; followUp: boolean };
@@ -208,7 +216,7 @@ function errorText(error: unknown): string {
 	return '';
 }
 
-/** The thread's state: the chat's children status when known (queued, waiting), else its last reply. */
+/** The thread's state: the chat's children status when known (queued, paused, waiting), else its last reply. */
 export function subagentState(
 	dispatch: { chatId: string; queued: boolean; error: string },
 	childStatus: string | undefined,
@@ -220,6 +228,8 @@ export function subagentState(
 	}
 	if (childStatus === 'waiting') return { state: 'waiting', error: '' };
 	if (childStatus === 'queued') return { state: 'queued', error: '' };
+	// fork: waits while the lead runs a media job
+	if (childStatus === 'paused') return { state: 'paused', error: '' };
 	// A run still works on it, also between two of its turns (a follow-up about to start).
 	if (childStatus === 'running') return { state: 'running', error: '' };
 	const last = [...messages].reverse().find((message) => message.role === 'assistant');

@@ -2931,6 +2931,11 @@ async def process_chat_payload(request, form_data, user, metadata, model):
             from open_webui.utils.subagent_agents import filter_tools
 
             filter_tools(tools_dict, request.state.subagent_type)
+        if getattr(request.state, 'subagent', False) is True:
+            # fork: only the lead starts media jobs (a job unloads the model its sub-agents run on)
+            from open_webui.utils.subagent_media import drop_media_tools
+
+            drop_media_tools(tools_dict)
 
         # Providers reject tool names over 64 characters
         for name in [name for name in tools_dict if len(name) > 64]:
@@ -3322,7 +3327,13 @@ async def execute_tool_call(form_data, metadata, event_caller, tool_call, histor
             if tool_emitter and not tool_type and tool_call.get('call_id'):
                 call_extras['__event_emitter__'] = tool_call_event_emitter(tool_emitter, tool_call['call_id'])
             function = await get_updated_tool_function(function=tool['callable'], extra_params=call_extras)
-            result = await function(**params)
+            # fork: a lead's media job pauses its sub-agents at their next model request until it ends
+            from open_webui.utils.subagent_media import media_job, paused_note
+
+            async with media_job(metadata, tool, name) as job:
+                result = await function(**params)
+            if job.paused and isinstance(result, str):
+                result += paused_note(job.paused)
         finally:
             tool_call['ended_at'] = time.time()
             tool_call['duration'] = time.perf_counter() - started

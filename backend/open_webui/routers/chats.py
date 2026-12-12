@@ -1452,7 +1452,8 @@ class ChatChildResponse(BaseModel):
     id: str
     title: str
     type: Literal['subagent', 'timer']
-    status: Literal['waiting', 'queued', 'running', 'scheduled', 'done']  # fork: queued = waits for a slot
+    # fork: queued = waits for a slot; paused = waits while its lead runs a media job
+    status: Literal['waiting', 'queued', 'paused', 'running', 'scheduled', 'done']
     created_at: int
     due_at: int | None = None
 
@@ -1460,6 +1461,7 @@ class ChatChildResponse(BaseModel):
 @router.get('/{id}/children', response_model=list[ChatChildResponse])
 async def get_chat_children(request: Request, id: str, user=Depends(get_verified_user)):
     """The user's sub-agents and scheduled timers of a chat."""
+    from open_webui.utils.subagent_media import paused_chat_ids  # fork
     from open_webui.utils.subagents import _child_waiters, _queued_chat_ids  # fork
 
     children = await Chats.get_children_by_parent_id(id, user.id)
@@ -1470,6 +1472,8 @@ async def get_chat_children(request: Request, id: str, user=Depends(get_verified
         if meta.get('type') == 'subagent':
             if child.id in waiting_ids:
                 status = 'waiting'
+            elif child.id in paused_chat_ids:  # fork: waits while the lead runs a media job
+                status = 'paused'
             elif child.id in _queued_chat_ids:  # fork: dispatched, waiting for a free slot
                 status = 'queued'
             # fork: a run still waits for its reply (also while a follow-up turn starts)

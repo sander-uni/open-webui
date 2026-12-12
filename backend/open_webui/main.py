@@ -1323,6 +1323,9 @@ async def chat_completion(
             from open_webui.utils.subagents import apply_subagent_type
 
             await apply_subagent_type(request, existing_chat.meta or {})
+            # fork: its model requests wait while its lead runs a media job (utils/subagent_media.py)
+            request.state.subagent_chat_id = chat_id
+            request.state.subagent_lead_chat_id = (existing_chat.meta or {}).get('parent_chat_id') or None
         if existing_chat and existing_chat.user_id != user.id:
             chat_variables = {}
         elif chat_variables is None:

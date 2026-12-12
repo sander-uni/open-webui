@@ -260,6 +260,17 @@ async def generate_chat_completion(
     model_id = form_data.get('model')
     task = (form_data.get('metadata') or {}).get('task')
 
+    # fork: a sub-agent waits here while its lead runs a media job (the job unloads the model it runs on)
+    lead = getattr(request.state, 'subagent_lead_chat_id', None)
+    if lead and not task:
+        from open_webui.socket.main import sio
+        from open_webui.utils.subagent_media import wait_while_paused
+
+        async def notify():
+            await sio.emit('events', {'chat_id': lead, 'data': {'type': 'chat:children'}}, room=f'user:{user.id}')
+
+        await wait_while_paused(request.state.subagent_chat_id, lead, notify)
+
     response = await dispatch_chat_completion(request, form_data, user, bypass_filter, bypass_system_prompt)
 
     # Task calls never reach the chat response handler, which logs chat replies.

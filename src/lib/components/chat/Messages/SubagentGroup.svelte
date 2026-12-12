@@ -28,7 +28,12 @@
 		},
 		{} as Record<string, number>
 	);
-	$: active = (counts.running ?? 0) + (counts.queued ?? 0) + (counts.starting ?? 0) + (counts.waiting ?? 0);
+	$: active =
+		(counts.running ?? 0) +
+		(counts.queued ?? 0) +
+		(counts.paused ?? 0) +
+		(counts.starting ?? 0) +
+		(counts.waiting ?? 0);
 
 	const load = async () => {
 		if (!parentChatId || !chatIds.some(Boolean)) return;
@@ -83,6 +88,7 @@
 		[
 			['running', $i18n.t('running')],
 			['queued', $i18n.t('queued')],
+			['paused', $i18n.t('paused for a media job')],
 			['waiting', $i18n.t('waiting for you')],
 			['done', $i18n.t('done')],
 			['failed', $i18n.t('failed')],

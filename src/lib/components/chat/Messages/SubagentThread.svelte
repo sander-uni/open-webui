@@ -62,7 +62,7 @@
 		? { state: 'failed' as SubagentState, error: $i18n.t('This sub-agent chat no longer exists.') }
 		: (outcome ?? subagentState(dispatch, run.latest ? child?.status : 'done', messages, loaded)));
 	$: onState(state);
-	$: busy = state === 'running' || state === 'queued' || state === 'starting';
+	$: busy = state === 'running' || state === 'queued' || state === 'paused' || state === 'starting';
 	$: activity = latestActivity(messages);
 	$: steps = countSteps(messages);
 	$: seconds = workedSeconds(messages, now, state === 'running', chatUpdatedAt);
@@ -209,6 +209,7 @@
 		({
 			starting: $i18n.t('Starting'),
 			queued: $i18n.t('Waiting for a free slot'),
+			paused: $i18n.t('Paused for a media job'),
 			running: $i18n.t('Working'),
 			waiting: $i18n.t('Waiting for your answer'),
 			done: $i18n.t('Done'),
@@ -217,7 +218,7 @@
 		})[state];
 
 	$: activityText =
-		state === 'queued'
+		state === 'queued' || state === 'paused'
 			? stateLabel(state)
 			: state === 'failed' || state === 'stopped'
 				? error || stateLabel(state)

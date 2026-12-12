@@ -180,6 +180,10 @@ describe('sub-agent threads', () => {
 		expect(subagentState(dispatch, 'queued', [], true).state).toBe('queued');
 		expect(subagentState(dispatch, undefined, [], false).state).toBe('queued');
 		expect(subagentState(dispatch, 'waiting', [], true).state).toBe('waiting');
+		// fork: paused while the lead runs a media job, also mid-reply
+		expect(subagentState(dispatch, 'paused', [{ id: 'a', role: 'assistant', done: false }], true).state).toBe(
+			'paused'
+		);
 		const live = [{ id: 'a', role: 'assistant', done: false }];
 		expect(subagentState(dispatch, 'running', live, true).state).toBe('running');
 		const done = [{ id: 'a', role: 'assistant', done: true }];

@@ -27,13 +27,13 @@
 	let loadedChatId = '';
 
 	let showDone = false;
-	const order = ['waiting', 'running', 'queued', 'scheduled']; // fork: queued
+	const order = ['waiting', 'running', 'paused', 'queued', 'scheduled']; // fork: queued, paused
 	$: active = children
 		.filter(({ status }) => status !== 'done')
 		.sort((a, b) => order.indexOf(a.status) - order.indexOf(b.status));
 	$: done = children.filter(({ status }) => status === 'done');
 	$: waiting = children.some(({ status }) => status === 'waiting');
-	$: running = children.some(({ status }) => status === 'running' || status === 'queued'); // fork: queued
+	$: running = children.some(({ status }) => ['running', 'queued', 'paused'].includes(status)); // fork: queued, paused
 
 	const load = async () => {
 		const id = chatId;
@@ -98,6 +98,13 @@
 				></span>
 			{:else if child.status === 'running'}
 				<Spinner className="size-3 shrink-0" />
+			{:else if child.status === 'paused'}
+				<!-- fork: waits while the lead runs a media job -->
+				<span
+					class="mx-0.5 size-2 shrink-0 rounded-full border border-yellow-500"
+					role="img"
+					aria-label={$i18n.t('Paused for a media job')}
+				></span>
 			{:else if child.status === 'queued'}
 				<!-- fork: waits for a free slot -->
 				<span
