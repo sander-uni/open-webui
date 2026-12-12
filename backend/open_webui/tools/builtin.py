@@ -1924,13 +1924,20 @@ async def delegate_task(
     __message_id__: str = None,
 ) -> str:
     """
-    Delegate focused work to a parallel sub-agent using the current tools. Do not redo that work yourself; answer once
-    its report is in. A sub-agent starts with none of this conversation: put everything it needs in task and context
-    (files, decisions, what to report back). It helps for independent parts and broad reading or searching; for a
-    small step, or one that needs the previous step's result, do it yourself. Sub-agents work in your files: never give
-    two of them the same files to change. You get only its final reply, so say what it must contain. To give a
-    sub-agent you started in this chat a follow-up, pass its subagent_chat_id as subagent_id: it goes on in its own
-    chat with what it already did and knows.
+    Launch a sub-agent to handle a complex, multi-step task on its own, in parallel with you (same model, your
+    tools). It runs in the background: its report starts your next reply. Do not redo its work; its results can
+    generally be trusted.
+
+    When not to use it: to read a specific file or search one or a few known files (do that yourself), for a small
+    step, or for a step that needs the previous step's result.
+
+    Usage notes:
+    1. A sub-agent starts with none of this conversation. Give it a detailed task (task and context: files,
+       decisions) and say exactly what its final reply must contain: that reply is all you get.
+    2. Say whether it should change things or only research; for research only, use agent explore.
+    3. Sub-agents work in your files: never give two of them the same files to change.
+    4. To give a sub-agent you started in this chat a follow-up, pass its subagent_chat_id as subagent_id: it goes
+       on in its own chat with what it already did and knows.
 
     :param task: The specific task for the sub-agent to complete
     :param title: A short name for the task, 3 to 6 words
