@@ -495,6 +495,8 @@ def convert_output_to_messages(
     pending_content = []
     pending_reasoning = {}  # Reasoning fields for the next assistant message.
     pending_tool_image_urls = []
+    pending_tool_video_urls = []  # fork (video input): always in the follow-up user message (Basalt refuses a
+    # video in a tool result; utils/video_input.py)
     pending_tool_outputs = []
 
     def flush_pending():
@@ -521,23 +523,33 @@ def convert_output_to_messages(
         pending_reasoning = {}
 
     def flush_tool_images():
-        nonlocal pending_tool_image_urls
-        if not pending_tool_image_urls:
+        nonlocal pending_tool_image_urls, pending_tool_video_urls
+        if not pending_tool_image_urls and not pending_tool_video_urls:
             return
 
+        # (fork: the text keeps its start, which ctxproxy knows as a continuation of the same prompt)
+        text = 'Here are the images from the tool results above. Please analyze them.'
+        if pending_tool_video_urls:
+            text = (
+                'Here are the images from the tool results above'
+                + (', and the videos' if pending_tool_image_urls else ': the videos')
+                + '. Please analyze them.'
+            )
         messages.append(
             {
                 'role': 'user',
                 'content': [
                     {
                         'type': 'text',
-                        'text': 'Here are the images from the tool results above. Please analyze them.',
+                        'text': text,
                     },
                     *[{'type': 'image_url', 'image_url': {'url': url}} for url in pending_tool_image_urls],
+                    *[{'type': 'video_url', 'video_url': {'url': url}} for url in pending_tool_video_urls],
                 ],
             }
         )
         pending_tool_image_urls = []
+        pending_tool_video_urls = []
 
     def flush_tool_outputs():
         nonlocal pending_tool_outputs
@@ -562,6 +574,10 @@ def convert_output_to_messages(
                     url = part.get('image_url', '')
                     if url:
                         image_urls.append(url)
+                elif part.get('type') == 'input_video':
+                    url = part.get('video_url', '')
+                    if url:
+                        pending_tool_video_urls.append(url)
 
             if flatten_tool_images:
                 messages.append(

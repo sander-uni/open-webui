@@ -5558,6 +5558,14 @@
 					const imageFiles = (message?.files ?? []).filter(
 						(file) => file.type === 'image' || isRasterImageContentType(file?.content_type)
 					);
+					// fork (video input): attached videos for a model that reads video (backend: utils/video_input.py)
+					const videoFiles = model?.info?.meta?.capabilities?.video
+						? (message?.files ?? []).filter(
+								(file) =>
+									`${file?.content_type ?? ''}`.toLowerCase().startsWith('video/') &&
+									/^\/api\/v1\/files\/[A-Za-z0-9-]+(\/content)?\/?$/.test(file?.url ?? '')
+							)
+						: [];
 
 					if (message.output && message.role === 'assistant') {
 						return {
@@ -5568,7 +5576,7 @@
 						};
 					}
 
-					if (message.role === 'user' && imageFiles.length > 0) {
+					if (message.role === 'user' && (imageFiles.length > 0 || videoFiles.length > 0)) {
 						return {
 							id: message.id,
 							role: message.role,
@@ -5581,6 +5589,12 @@
 								...imageFiles.map((file) => ({
 									type: 'image_url',
 									image_url: {
+										url: file.url
+									}
+								})),
+								...videoFiles.map((file) => ({
+									type: 'video_url',
+									video_url: {
 										url: file.url
 									}
 								}))

@@ -15,6 +15,11 @@
 			label: $i18n.t('settings.admin.models.capabilities.vision.label'),
 			description: $i18n.t('settings.admin.models.capabilities.vision.description')
 		},
+		// fork (video input): the model reads attached videos and watch_video results (backend utils/video_input.py)
+		video: {
+			label: $i18n.t('Video'),
+			description: $i18n.t('Model can watch attached videos (the engine must read video)')
+		},
 		file_upload: {
 			label: $i18n.t('settings.admin.models.capabilities.fileUpload.label'),
 			description: $i18n.t('settings.admin.models.capabilities.fileUpload.description')

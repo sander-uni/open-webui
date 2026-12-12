@@ -115,6 +115,7 @@ from open_webui.utils.memory import (
 )
 from open_webui.utils import interjections  # fork 0.3.3: messages sent during an agent reply
 from open_webui.utils import compaction_steps  # fork 0.3.4: context compactions as reply steps
+from open_webui.utils import video_input  # fork: video input for models that read video
 from open_webui.utils.misc import (
     add_or_update_system_message,
     add_or_update_user_message,
@@ -898,6 +899,18 @@ async def process_tool_result(
     if isinstance(tool_result, str) and tool_result.startswith('data:image/'):
         tool_result_files.append({'type': 'image', 'url': tool_result})
         tool_result = f'{tool_function_name}: Image file read successfully.'
+    elif (
+        isinstance(tool_result, str)
+        and video_input.DATA_VIDEO_RE.match(tool_result)
+        and video_input.tool_video_allowed(tool_type)
+    ):
+        # fork (video input): stored as a chat file at once, shown to a model that reads video (utils/video_input.py)
+        stored = await video_input.store_tool_result_video(request, tool_result, metadata or {}, user)
+        if stored:
+            tool_result_files.append({'type': 'video', 'url': stored})
+            tool_result = f'{tool_function_name}: the video is shown to you right after the tool results.'
+        else:
+            tool_result = f'{tool_function_name}: the video could not be stored, so it cannot be shown.'
 
     if isinstance(tool_result, list):
         if tool_type == 'mcp':  # MCP
@@ -1923,7 +1936,7 @@ async def convert_url_images_to_base64(form_data, user=None):
 
         message['content'] = new_content
 
-    return form_data
+    return await video_input.make_videos_inline(form_data, user)  # fork (video input)
 
 
 MESSAGE_REPLAY_KEYS = ('id', 'role', 'content', 'output', 'files', 'contextSummary', 'usage', 'model', 'meta')
@@ -1995,14 +2008,21 @@ def strip_reasoning_details(output: list) -> list:
 
 
 def strip_tool_images(output: list, model: dict) -> list:
-    """Replace tool result images with a text note when the model has Vision turned off."""
-    if (model.get('info', {}).get('meta', {}).get('capabilities') or {}).get('vision', True):
+    """Replace tool result images with a text note when the model has Vision turned off (fork: and tool result
+    videos when the model does not read video, utils/video_input.py)."""
+    vision = (model.get('info', {}).get('meta', {}).get('capabilities') or {}).get('vision', True)
+    video = vision and video_input.model_reads_video(model)
+    if vision and video:
         return output
     stripped_output = []
     for item in output:
         if isinstance(item, dict) and item.get('type') == 'function_call_output':
             parts = [
-                {'type': 'input_text', 'text': '\n[image]'} if part.get('type') == 'input_image' else part
+                {'type': 'input_text', 'text': '\n[image]'}
+                if part.get('type') == 'input_image' and not vision
+                else {'type': 'input_text', 'text': '\n[video]'}
+                if part.get('type') == 'input_video' and not video
+                else part
                 for part in item.get('output', [])
             ]
             item = {**item, 'output': parts}
@@ -2209,13 +2229,16 @@ async def process_chat_payload(request, form_data, user, metadata, model):
             form_data['messages'] = [system_message, *db_messages] if system_message else db_messages
 
             # Inject image files into content as image_url parts (mirrors frontend logic)
+            reads_video = video_input.model_reads_video(model)
             for message in form_data['messages']:
                 image_files = [
                     f
                     for f in message.get('files', [])
                     if f.get('type') == 'image' or is_raster_image_content_type(f.get('content_type'))
                 ]
-                if message.get('role') == 'user' and image_files:
+                # fork (video input): attached videos too, for a model that reads video
+                video_parts = video_input.attachment_parts(message.get('files')) if reads_video else []
+                if message.get('role') == 'user' and (image_files or video_parts):
                     text_content = message.get('content', '')
                     if isinstance(text_content, str):
                         message['content'] = [
@@ -2228,6 +2251,7 @@ async def process_chat_payload(request, form_data, user, metadata, model):
                                 for f in image_files
                                 if f.get('url')
                             ],
+                            *video_parts,
                         ]
 
     if regeneration_prompt:
@@ -3538,7 +3562,10 @@ async def resume_tool_calls(request, form_data, user, model, metadata, message) 
             item['status'] = 'failed' if _is_tool_result_error(content) else 'completed'
             display_files = []
             for file_item in files:
-                if file_item.get('type') == 'image' and file_item.get('url', '').startswith('data:'):
+                if file_item.get('type') == 'video' and file_item.get('url'):
+                    # fork (video input): model only, already a stored chat file (process_tool_result)
+                    output_parts.append({'type': 'input_video', 'video_url': file_item['url']})
+                elif file_item.get('type') == 'image' and file_item.get('url', '').startswith('data:'):
                     image_url = await store_tool_result_image(request, file_item['url'], metadata, user)
                     output_parts.append({'type': 'input_image', 'image_url': image_url})
                 else:
@@ -6402,7 +6429,10 @@ async def streaming_chat_response_handler(response, ctx):
                         # Data-URI images: LLM only. File-URL images: LLM and frontend. Other files: frontend.
                         display_files = []
                         for file_item in result.get('files', []):
-                            if file_item.get('type') == 'image' and file_item.get('url', '').startswith('data:'):
+                            if file_item.get('type') == 'video' and file_item.get('url'):
+                                # fork (video input): model only, already a stored chat file (process_tool_result)
+                                output_parts.append({'type': 'input_video', 'video_url': file_item['url']})
+                            elif file_item.get('type') == 'image' and file_item.get('url', '').startswith('data:'):
                                 # LLM-only: add as input_image part, not frontend display output.
                                 image_url = await store_tool_result_image(request, file_item['url'], metadata, user)
                                 output_parts.append({'type': 'input_image', 'image_url': image_url})
