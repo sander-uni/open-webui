@@ -18,6 +18,7 @@
 	} from './state';
 	export let modelId = '';
 	export let inline = false;
+	export let messageId = ''; // fork (multi-chat slots): this reply's place in the line for a free slot
 	let acting = false;
 	$: model = ($models ?? []).find((m) => m.id === modelId) ?? { id: modelId };
 	$: state = $managerState;
@@ -40,7 +41,24 @@
 			: state?.phase === 'ready' && state?.model === id);
 	$: gpuLoading = !toolbox && state?.phase === 'loading';
 	$: legacy = !!id && !!state && !state.ux && !inline;
-	$: visible = !!offlineId || show || legacy;
+	// fork (multi-chat slots): this reply waits for a free slot on the loaded model (modelmgr 0.25.0)
+	$: slotWait =
+		inline && messageId && !offlineId
+			? (state?.slot_wait ?? []).find((e) => e?.message === messageId && e?.kind !== 'task')
+			: null;
+	$: slotText = slotWait ? slotWaitText(slotWait.position, state?.slots ?? 0, state?.running ?? {}) : '';
+	$: visible = !!offlineId || show || legacy || !!slotWait;
+	const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
+	const slotWaitText = (position: number, slots: number, running: Record<string, number>) => {
+		const parts = [
+			running.chat ? plural(running.chat, 'chat') : '',
+			running.subagent ? plural(running.subagent, 'sub-agent') : '',
+			running.task ? plural(running.task, 'background task') : ''
+		].filter(Boolean);
+		const who = parts.length ? ` (${parts.join(', ')})` : '';
+		const place = position <= 1 ? 'next in line' : `number ${position} in line`;
+		return `Waiting for a free slot: ${slots ? `all ${plural(slots, 'slot')} busy` : 'all slots busy'}${who}. This reply is ${place} and starts by itself.`;
+	};
 	const act = async (fn: () => Promise<unknown>) => {
 		if (acting) return;
 		acting = true;
@@ -81,6 +99,8 @@
 			{#if offlineId}
 				<p>The model service is not reachable. Progress cannot be checked; an existing load may still be running.</p>
 				<p>{offlineHelp}</p>
+			{:else if slotWait}
+				<p>{slotText}</p>
 			{:else if show && (!op || op.model !== id) && !error}
 				<p class="font-medium">{view.primary}</p>
 				<p>{admin ? (view.admin_why ?? view.why) : view.why}</p>

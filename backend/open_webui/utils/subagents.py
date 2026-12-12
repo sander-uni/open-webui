@@ -55,7 +55,7 @@ _background_lock = asyncio.Condition()
 # fork: dispatched sub-agents waiting for a free slot, oldest first (delegation id, model id), and their chats.
 _background_queue: list[tuple[str, str]] = []
 _queued_chat_ids: set[str] = set()
-_slots_cache: dict[str, tuple[float, int | None]] = {}
+_slots_cache: dict[str, tuple[float, int | None, int]] = {}
 # fork: dispatched in the last seconds but not yet in the queue (delegation id -> (engine model, when)), so a burst of
 # delegate_task calls in one reply reports 'queued' right; an entry its task never removes expires by itself.
 _recent_dispatch: dict[str, tuple[str, float]] = {}
@@ -95,12 +95,19 @@ def engine_key(request: Request, model_id: str) -> str:
 async def get_model_slots(request: Request, model_id: str) -> int | None:
     """fork: how many requests the loaded model runs at once, from the model manager (Basalt's max-running), or None
     when it does not say (another model is loaded, a cloud model, no manager)."""
+    return (await get_engine_load(request, model_id))[0]
+
+
+async def get_engine_load(request: Request, model_id: str) -> tuple[int | None, int]:
+    """fork (multi-chat slots): (slots, others): the loaded model's slot count as above, and how many requests that
+    are not sub-agents (the owner's chats, background tasks) run or wait for a slot there now (model manager 0.25+;
+    0 from an older one). Sub-agents leave those slots to them."""
     base_id = engine_key(request, model_id)
     now = time.monotonic()
     cached = _slots_cache.get(base_id)
     if cached and now - cached[0] < 2:
-        return cached[1]
-    slots = None
+        return cached[1], cached[2]
+    slots, others = None, 0
     try:
         import aiohttp
         from open_webui.routers.model_manager import MODEL_MANAGER_URL
@@ -110,10 +117,15 @@ async def get_model_slots(request: Request, model_id: str) -> int | None:
                 state = await resp.json(content_type=None) if resp.status == 200 else {}
         value = state.get('slots') if isinstance(state, dict) and state.get('model') == base_id else None
         slots = value if isinstance(value, int) and not isinstance(value, bool) and value >= 1 else None
+        if slots is not None:
+            running = state.get('running') if isinstance(state.get('running'), dict) else {}
+            others = sum(n for kind, n in running.items() if kind != 'subagent' and isinstance(n, int))
+            waiting = state.get('slot_wait') if isinstance(state.get('slot_wait'), list) else []
+            others += sum(1 for entry in waiting if isinstance(entry, dict) and entry.get('kind') != 'subagent')
     except Exception:
-        slots = None
-    _slots_cache[base_id] = (now, slots)
-    return slots
+        slots, others = None, 0
+    _slots_cache[base_id] = (now, slots, max(0, others))
+    return slots, max(0, others)
 
 
 async def get_subagent_capacity(request: Request, model_id: str, max_async: int | None) -> int | None:
@@ -136,16 +148,19 @@ async def _take_slot(request: Request, delegation_id: str, model_id: str, max_as
             _background_queue.append((delegation_id, key))
     while True:
         capacity = await get_subagent_capacity(request, model_id, max_async)
+        # fork (multi-chat slots): the owner's chats running or waiting on the engine hold slots first; sub-agents
+        # take what is left (the model manager is the final gate and puts chats first all the same)
+        others = (await get_engine_load(request, model_id))[1] if capacity is not None else 0
         async with _background_lock:
             oldest = next((queued for queued, model in _background_queue if model == key), None)
-            if oldest == delegation_id and (capacity is None or _background_running(key) < capacity):
+            if oldest == delegation_id and (capacity is None or _background_running(key) < capacity - others):
                 _background_queue.remove((delegation_id, key))
                 _background_active[delegation_id] = key
                 _background_lock.notify_all()
                 return
             try:
-                # Wakes when one finishes; the timeout re-reads the slots if the model changed meanwhile.
-                await asyncio.wait_for(_background_lock.wait(), 10)
+                # Wakes when one finishes; the timeout re-reads the slots (the model changed, a chat finished).
+                await asyncio.wait_for(_background_lock.wait(), 3 if others else 10)
             except TimeoutError:
                 pass
 
@@ -1087,11 +1102,12 @@ async def continue_subagent(
             status = 'joined'
         else:
             capacity = await get_subagent_capacity(request, model_id, max_async)
+            others = (await get_engine_load(request, model_id))[1] if capacity is not None else 0  # fork: chats first
             key = engine_key(request, model_id)
             continuation_id = f'deleg_{uuid4().hex[:8]}'
             async with _background_lock:
                 waiting = sum(1 for _, model in _background_queue if model == key) + _count_dispatching(key)
-                queued = capacity is not None and _background_running(key) + waiting >= capacity
+                queued = capacity is not None and _background_running(key) + waiting + others >= capacity
                 _recent_dispatch[continuation_id] = (key, time.monotonic())
             _child_waiters[child_id] = continuation_id
             try:
@@ -1242,10 +1258,11 @@ async def delegate(
     if background:
         # fork: past the free slots a sub-agent waits its turn instead of failing (its task queues it).
         capacity = await get_subagent_capacity(request, model_id, max_async)
+        others = (await get_engine_load(request, model_id))[1] if capacity is not None else 0  # fork: chats first
         key = engine_key(request, model_id)
         async with _background_lock:
             waiting = sum(1 for _, model in _background_queue if model == key) + _count_dispatching(key)
-            queued = capacity is not None and _background_running(key) + waiting >= capacity
+            queued = capacity is not None and _background_running(key) + waiting + others >= capacity
             _recent_dispatch[delegation_id] = (key, time.monotonic())
     elif max_concurrent is not None:
         if _foreground_semaphore is None:

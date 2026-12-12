@@ -843,7 +843,7 @@
 						{/if}
 						{#if !message?.done && !(message?.content ?? '').trim()}
 							<!-- fork: the local model manager is loading this reply's model -->
-							<ModelLoadStatus modelId={message?.model ?? ''} inline />
+							<ModelLoadStatus modelId={message?.model ?? ''} messageId={message?.id ?? ''} inline />
 						{/if}
 
 						{#if topFiles.length > 0}

@@ -9,6 +9,7 @@ from fastapi import Request
 from open_webui.env import (
     ENABLE_FORWARD_USER_INFO_HEADERS,
     FORWARD_SESSION_INFO_HEADER_CHAT_ID,
+    FORWARD_SESSION_INFO_HEADER_MESSAGE_ID,  # fork (multi-chat slots)
     FORWARD_USER_INFO_HEADER_AUTH_TYPE,
     FORWARD_USER_INFO_HEADER_JWT,
     FORWARD_USER_INFO_HEADER_JWT_EXPIRES_SECONDS,
@@ -202,6 +203,15 @@ async def get_headers_and_cookies(
         headers = include_user_info_headers(headers, user, request=request)
         if metadata and metadata.get('chat_id'):
             headers[FORWARD_SESSION_INFO_HEADER_CHAT_ID] = metadata.get('chat_id')
+        # fork (multi-chat slots): the model manager's slot queue shows which reply waits, and who asks
+        if metadata and metadata.get('message_id'):
+            headers[FORWARD_SESSION_INFO_HEADER_MESSAGE_ID] = metadata.get('message_id')
+        if metadata:
+            from open_webui.utils.slot_kind import SLOT_KIND_HEADER, request_slot_kind
+
+            kind = await request_slot_kind(metadata)
+            if kind:
+                headers[SLOT_KIND_HEADER] = kind
 
     token = None
     auth_type = config.get('auth_type')

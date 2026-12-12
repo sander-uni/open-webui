@@ -3,6 +3,7 @@
 	import { afterUpdate, getContext, onDestroy, onMount, tick } from 'svelte';
 	import { toast } from 'svelte-sonner';
 	import { socket } from '$lib/stores';
+	import { managerState } from '$lib/components/model-manager/state'; // fork: multi-chat slots
 	import { stopTasksByChatId } from '$lib/apis';
 	import { getChatById, type ChatChild } from '$lib/apis/chats';
 	import type { AppLayoutContext } from '$lib/types';
@@ -63,6 +64,11 @@
 		: (outcome ?? subagentState(dispatch, run.latest ? child?.status : 'done', messages, loaded)));
 	$: onState(state);
 	$: busy = state === 'running' || state === 'queued' || state === 'paused' || state === 'starting';
+	// fork (multi-chat slots): its reply waits in the model manager's line for a free slot (the owner's chats first)
+	$: lastReplyId = [...messages].reverse().find((message) => message.role === 'assistant')?.id ?? '';
+	$: slotWaiting =
+		state === 'running' && !!lastReplyId && ($managerState?.slot_wait ?? []).some((e) => e?.message === lastReplyId);
+	$: shownState = (slotWaiting ? 'queued' : state) as SubagentState;
 	$: activity = latestActivity(messages);
 	$: steps = countSteps(messages);
 	$: seconds = workedSeconds(messages, now, state === 'running', chatUpdatedAt);
@@ -218,8 +224,8 @@
 		})[state];
 
 	$: activityText =
-		state === 'queued' || state === 'paused'
-			? stateLabel(state)
+		shownState === 'queued' || state === 'paused'
+			? stateLabel(shownState)
 			: state === 'failed' || state === 'stopped'
 				? error || stateLabel(state)
 				: activity.kind === 'thinking'
@@ -238,10 +244,10 @@
 		aria-expanded={expanded}
 		on:click={toggle}
 	>
-		<span class="flex size-4 shrink-0 items-center justify-center" aria-label={stateLabel(state)}>
-			{#if state === 'running' || state === 'starting'}
+		<span class="flex size-4 shrink-0 items-center justify-center" aria-label={stateLabel(shownState)}>
+			{#if shownState === 'running' || shownState === 'starting'}
 				<Spinner className="size-3.5" />
-			{:else if state === 'queued'}
+			{:else if shownState === 'queued'}
 				<span class="size-2 rounded-full border border-base-400 dark:border-base-500"></span>
 			{:else if state === 'waiting'}
 				<span class="size-2 rounded-full bg-yellow-500"></span>

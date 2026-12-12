@@ -84,7 +84,13 @@ async def get_status(user=Depends(get_admin_user)):
 async def get_state(user=Depends(get_verified_user)):
     """Small state for the chat model picker (any signed-in user): which local model is loaded or
     loading, and which model ids the manager handles."""
-    return await _call('GET', '/mm/state')
+    state = await _call('GET', '/mm/state')
+    # fork (multi-chat slots): a reply finds its place in the line by message id; chat ids stay in the manager
+    if isinstance(state, dict) and isinstance(state.get('slot_wait'), list):
+        state['slot_wait'] = [
+            {k: v for k, v in entry.items() if k != 'chat'} for entry in state['slot_wait'] if isinstance(entry, dict)
+        ]
+    return state
 
 
 # The chat picker's favourites and recents per account, so every device sees them. In their own

@@ -23,11 +23,15 @@ def fresh(monkeypatch):
     yield
 
 
-def slots(monkeypatch, value):
+def slots(monkeypatch, value, others=0):
     async def fake(_request, _model_id):
         return value
 
+    async def load(_request, _model_id):
+        return value, (others() if callable(others) else others)
+
     monkeypatch.setattr(sa, 'get_model_slots', fake)
+    monkeypatch.setattr(sa, 'get_engine_load', load)
 
 
 def test_capacity_is_the_lower_limit(monkeypatch):
@@ -176,5 +180,80 @@ def test_presets_share_their_base_models_slots(monkeypatch):
         await sa._leave_background('a1')
         await asyncio.wait_for(waiter, 1)
         assert sa._background_active == {'b1': 'qwen4'}
+
+    asyncio.run(scenario())
+
+
+def test_engine_load_counts_chats_and_tasks_not_subagents(monkeypatch):
+    # multi-chat slots: the owner's chats and background tasks running or waiting on the engine hold slots first
+    class Resp:
+        status = 200
+
+        def __init__(self, body):
+            self.body = body
+
+        async def json(self, content_type=None):
+            return self.body
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+    class Session:
+        body = {}
+
+        def __init__(self, *a, **k):
+            pass
+
+        def get(self, url):
+            return Resp(Session.body)
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+    import aiohttp
+
+    monkeypatch.setattr(aiohttp, 'ClientSession', Session)
+    Session.body = {
+        'model': 'qwen4',
+        'slots': 4,
+        'running': {'chat': 1, 'subagent': 2, 'task': 1},
+        'slot_wait': [{'kind': 'chat'}, {'kind': 'subagent'}, 'junk'],
+    }
+    assert asyncio.run(sa.get_engine_load(request(), 'qwen4')) == (4, 3)
+    sa._slots_cache.clear()
+    Session.body = {'model': 'qwen4', 'slots': 4}  # an older model manager: no counts
+    assert asyncio.run(sa.get_engine_load(request(), 'qwen4')) == (4, 0)
+    sa._slots_cache.clear()
+    Session.body = {'model': 'other', 'slots': 4, 'running': {'chat': 3}}
+    assert asyncio.run(sa.get_engine_load(request(), 'qwen4')) == (None, 0)
+
+
+def test_subagents_leave_slots_to_running_chats(monkeypatch):
+    load = {'others': 1}
+    slots(monkeypatch, 2, lambda: load['others'])
+
+    async def scenario():
+        sa._background_lock = asyncio.Condition()
+        order = []
+
+        async def take(d):
+            await sa._take_slot(request(), d, 'm', None)
+            order.append(d)
+
+        tasks = [asyncio.create_task(take(d)) for d in ('d1', 'd2')]
+        await asyncio.sleep(0.05)
+        assert order == ['d1']  # one of the two slots is the owner's chat
+        load['others'] = 0  # the chat finished
+        async with sa._background_lock:
+            sa._background_lock.notify_all()
+        await asyncio.sleep(0.05)
+        assert order == ['d1', 'd2']
+        await asyncio.gather(*tasks)
 
     asyncio.run(scenario())

@@ -21,6 +21,10 @@ export type ManagerState = {
 	managed: string[];
 	ux?: any; // Round 4: manager-owned copy, permissions and ordered plan.
 	// modelmgr 0.12.0: the toolbox PC's own engine, a second slot (null when it is off)
+	// modelmgr 0.25.0: requests by kind on the loaded model, and the line for a free slot (chats first)
+	slots?: number | null;
+	running?: Record<string, number>;
+	slot_wait?: { position: number; kind: string; message: string | null; waited_s: number }[];
 	toolbox_slot?: {
 		enabled: boolean;
 		phase: 'idle' | 'loading' | 'ready' | 'unloading';
@@ -80,6 +84,7 @@ export const managerState = writable<ManagerState | null>(null, (set) => {
 						state.phase === 'loading' ||
 						state.phase === 'unloading' ||
 						state.switch_to ||
+						(state.slot_wait?.length ?? 0) > 0 ||
 						tb?.phase === 'loading' ||
 						tb?.phase === 'unloading'
 					) {
