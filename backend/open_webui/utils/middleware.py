@@ -3292,6 +3292,7 @@ async def execute_tool_call(form_data, metadata, event_caller, tool_call, histor
     if tool_type != 'mcp':
         allowed_params = tool.get('spec', {}).get('parameters', {}).get('properties', {})
         params = {key: value for key, value in params.items() if key in allowed_params}
+    paused = 0  # fork: sub-agents that paused for this call's media job
     requires_approval = await requires_tool_approval(form_data, metadata, tool_call, tool, params)
     if (
         requires_approval
@@ -3328,18 +3329,22 @@ async def execute_tool_call(form_data, metadata, event_caller, tool_call, histor
                 call_extras['__event_emitter__'] = tool_call_event_emitter(tool_emitter, tool_call['call_id'])
             function = await get_updated_tool_function(function=tool['callable'], extra_params=call_extras)
             # fork: a lead's media job pauses its sub-agents at their next model request until it ends
-            from open_webui.utils.subagent_media import media_job, paused_note
+            from open_webui.utils.subagent_media import media_job
 
             async with media_job(metadata, tool, name) as job:
                 result = await function(**params)
-            if job.paused and isinstance(result, str):
-                result += paused_note(job.paused)
+            paused = job.paused
         finally:
             tool_call['ended_at'] = time.time()
             tool_call['duration'] = time.perf_counter() - started
     except Exception as e:
         result = {'error': str(e)}
     tool_call['status'] = 'failed' if _is_tool_result_error(result) else 'completed'
+    if paused:
+        # fork: told after the result was judged, so the note never changes failed/completed (review r7)
+        from open_webui.utils.subagent_media import with_paused_note
+
+        result = with_paused_note(result, paused)
     return params, result, tool, tool_type
 
 

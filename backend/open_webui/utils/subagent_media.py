@@ -9,6 +9,7 @@ State is per process, like the sub-agent queue (one Open WebUI worker).
 """
 
 import asyncio
+import json
 import logging
 import os
 from contextlib import asynccontextmanager
@@ -69,10 +70,11 @@ async def wait_while_paused(chat_id: str, lead: str, notify) -> None:
     """A sub-agent's model request: wait while its lead runs a media job. notify() tells the UI it paused or goes on."""
     while lead in _jobs:
         resume = _resume[lead]
-        paused_chat_ids[chat_id] = lead
         _waited[lead].add(chat_id)
-        await _notify(notify)
         try:
+            # inside the try: a stop during the notify must not leave it 'paused' (review r7)
+            paused_chat_ids[chat_id] = lead
+            await _notify(notify)
             await resume.wait()
         finally:
             paused_chat_ids.pop(chat_id, None)
@@ -84,6 +86,20 @@ async def _notify(notify) -> None:
         await notify()
     except Exception:  # the UI refresh is a courtesy; the pause itself must not fail on it
         log.debug('sub-agent pause notify failed', exc_info=True)
+
+
+def with_paused_note(result, count: int):
+    """The lead's tool result with the note, added after the result was judged failed or not (review r7): a plain
+    text result gets it appended, a JSON object result a 'subagents_paused' field; anything else stays as it is."""
+    if not count or not isinstance(result, str):
+        return result
+    try:
+        parsed = json.loads(result)
+    except ValueError:
+        return result + paused_note(count)
+    if isinstance(parsed, dict):
+        return json.dumps({**parsed, 'subagents_paused': paused_note(count).strip()}, ensure_ascii=False)
+    return result
 
 
 def paused_note(count: int) -> str:

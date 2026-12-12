@@ -112,3 +112,32 @@ def test_stopped_sub_agent_leaves_no_paused_entry():
                 await waiter
             assert not sm.paused_chat_ids
     run(main())
+
+
+def test_stop_during_the_first_notify_leaves_no_paused_entry():
+    async def main():
+        started = asyncio.Event()
+
+        async def slow_notify():  # slow the first time (paused), quick for the cleanup
+            if not started.is_set():
+                started.set()
+                await asyncio.sleep(10)
+
+        async with sm.media_job(LEAD, COMFY, 'make_video'):
+            waiter = asyncio.create_task(sm.wait_while_paused('sub-1', 'lead-1', slow_notify))
+            await started.wait()
+            waiter.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await waiter
+            assert not sm.paused_chat_ids
+    run(main())
+
+
+def test_note_keeps_json_results_valid():
+    import json
+
+    assert sm.with_paused_note('Done: picture saved.', 0) == 'Done: picture saved.'
+    assert sm.with_paused_note('Done: picture saved.', 2).startswith('Done: picture saved.\n\n(Note: 2 of your')
+    failed = sm.with_paused_note('{"error": "generation failed"}', 1)
+    assert json.loads(failed)['error'] == 'generation failed' and 'subagents_paused' in json.loads(failed)
+    assert sm.with_paused_note('[1, 2]', 1) == '[1, 2]' and sm.with_paused_note({'error': 'x'}, 1) == {'error': 'x'}
