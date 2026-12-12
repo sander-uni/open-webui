@@ -19,7 +19,7 @@ log = logging.getLogger(__name__)
 # Workspace tool ids whose functions run media jobs; the read-only functions among them stay available everywhere.
 MEDIA_TOOL_IDS = {name.strip() for name in os.getenv('SUBAGENT_MEDIA_TOOL_IDS', 'comfyui').split(',') if name.strip()}
 MEDIA_READ_ONLY = {
-    name.strip() for name in os.getenv('SUBAGENT_MEDIA_READ_ONLY', 'list_chat_media').split(',') if name.strip()
+    name.strip() for name in os.getenv('SUBAGENT_MEDIA_READ_ONLY', 'list_chat_media,watch_video').split(',') if name.strip()
 }
 
 _jobs: dict[str, int] = {}  # lead chat id -> its media jobs running now

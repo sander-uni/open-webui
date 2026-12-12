@@ -2950,6 +2950,7 @@ async def process_chat_payload(request, form_data, user, metadata, model):
                     tools_dict[name] = {**tools_dict[name], 'file_tool': tool_dict}
 
         await filter_user_terminal_tools(request, user, tools_dict, metadata, extra_params)
+        video_input.drop_video_tools(tools_dict, model)  # fork (video input): watch_video for video models only
         if getattr(request.state, 'subagent_type', None) is not None:
             # fork: a sub-agent type (explore, a custom one) uses only its tools, from every source
             from open_webui.utils.subagent_agents import filter_tools

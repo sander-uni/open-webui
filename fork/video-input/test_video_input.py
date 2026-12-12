@@ -34,10 +34,32 @@ def test_attachment_parts_only_own_video_files():
         {'type': 'file', 'url': 'https://example.com/a.mp4', 'content_type': 'video/mp4'},
         {'type': 'image', 'url': f'/api/v1/files/{FID}', 'content_type': 'image/png'},
     ]
-    assert [p['video_url']['url'] for p in vi.attachment_parts(files)] == [
-        f'/api/v1/files/{FID}',
-        f'/api/v1/files/{FID}/content',
+    assert [p['video_url']['url'] for p in vi.attachment_parts(files)] == [f'/api/v1/files/{FID}/content'] * 2
+
+
+def test_attachment_with_a_bare_file_id_url():
+    """review r1 (Sol #2): 0.13.5 uploads store the bare file id as url."""
+    files = [
+        {'type': 'file', 'id': FID, 'url': FID, 'content_type': 'video/mp4'},
+        {'type': 'filesystem', 'url': 'clip.mp4', 'content_type': 'video/mp4'},          # a machine file
+        {'type': 'file', 'url': '../../etc/passwd', 'content_type': 'video/mp4'},
     ]
+    assert [p['video_url']['url'] for p in vi.attachment_parts(files)] == [f'/api/v1/files/{FID}/content']
+
+
+def test_watch_video_offered_only_to_video_models():
+    """review r1 (Sol #4): other models keep their tool list."""
+    def tools():
+        return {'watch_video': {'tool_id': 'comfyui'}, 'make_video': {'tool_id': 'comfyui'}}
+    t = tools()
+    assert vi.drop_video_tools(t, PICTURE_MODEL) == ['watch_video'] and set(t) == {'make_video'}
+    t = tools()
+    assert vi.drop_video_tools(t, VIDEO_MODEL) == [] and set(t) == {'watch_video', 'make_video'}
+
+
+def test_watch_video_does_not_pause_sub_agents():
+    from open_webui.utils import subagent_media as sm
+    assert not sm.is_media_tool({'tool_id': 'comfyui'}, 'watch_video')
 
 
 def test_tool_videos_only_from_python_tools_until_step_2(monkeypatch):

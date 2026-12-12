@@ -27,6 +27,9 @@ log = logging.getLogger(__name__)
 VIDEO_TYPES = ('video/mp4', 'video/quicktime', 'video/webm', 'video/x-matroska')
 DATA_VIDEO_RE = re.compile(r'^data:video/(mp4|quicktime|webm|x-matroska);base64,')
 FILE_URL_RE = re.compile(r'^/api/v1/files/([A-Za-z0-9-]+)(?:/content)?/?$')
+FILE_ID_RE = re.compile(r'^[A-Za-z0-9-]{8,64}$')  # review r1 (Sol #2): 0.13.5 uploads keep the bare file id as url
+# tools that only show a video to the model (the ComfyUI tool's watch_video): offered only to models that read video
+VIDEO_TOOL_NAMES = {n.strip() for n in os.environ.get('VIDEO_INPUT_TOOL_NAMES', 'watch_video').split(',') if n.strip()}
 
 # modelmgr and Basalt take a request of at most 256 MiB; base64 makes a video a third larger, and the rest of the
 # chat (pictures, text) needs room too
@@ -52,13 +55,37 @@ def is_video_file(f) -> bool:
     return isinstance(f, dict) and file_content_type(f).startswith('video/')
 
 
+def _attached_file_id(f: dict) -> str | None:
+    """The Open WebUI file id of an attachment: its url is the bare id (0.13.5 uploads) or /api/v1/files/<id>[/content]
+    (older messages); anything else (a link, a machine file) is not an Open WebUI file."""
+    url = f.get('url')
+    if not isinstance(url, str):
+        return None
+    m = FILE_URL_RE.match(url)
+    if m:
+        return m.group(1)
+    return url if FILE_ID_RE.match(url) else None
+
+
 def attachment_parts(files) -> list[dict]:
     """video_url parts for a user message's attached videos (their Open WebUI file URLs; made inline later)."""
-    return [
-        {'type': 'video_url', 'video_url': {'url': f['url']}}
-        for f in files or []
-        if is_video_file(f) and isinstance(f.get('url'), str) and FILE_URL_RE.match(f['url'])
-    ]
+    parts = []
+    for f in files or []:
+        file_id = _attached_file_id(f) if is_video_file(f) and f.get('type') != 'filesystem' else None
+        if file_id:
+            parts.append({'type': 'video_url', 'video_url': {'url': f'/api/v1/files/{file_id}/content'}})
+    return parts
+
+
+def drop_video_tools(tools: dict, model: dict | None) -> list[str]:
+    """review r1 (Sol #4): a model that does not read video is not offered the video-showing tools (its prompt stays
+    as before); returns the names taken out."""
+    if model_reads_video(model):
+        return []
+    removed = [name for name in tools if name in VIDEO_TOOL_NAMES]
+    for name in removed:
+        tools.pop(name, None)
+    return removed
 
 
 def tool_video_allowed(tool_type: str) -> bool:
