@@ -80,7 +80,8 @@ EXPLORE_TOOLS = (
 BUILT_IN = {
     'general': AgentType(
         name='general',
-        description='Research and multi-step work with every tool you have (it cannot start sub-agents).',
+        description='Research and multi-step work with your tools (not: asking the user, starting sub-agents, '
+        'timers, changing memory, creating tools or skills).',
     ),
     'explore': AgentType(
         name='explore',

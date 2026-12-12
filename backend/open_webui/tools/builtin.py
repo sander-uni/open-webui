@@ -1924,9 +1924,9 @@ async def delegate_task(
     __message_id__: str = None,
 ) -> str:
     """
-    Launch a sub-agent to handle a complex, multi-step task on its own, in parallel with you (same model, your
-    tools). It runs in the background: its report starts your next reply. Do not redo its work; its results can
-    generally be trusted.
+    Launch a sub-agent to handle a complex, multi-step task on its own, in parallel with you (same model; your tools
+    except asking the user, starting sub-agents, timers, changing memory and creating tools or skills). It runs in
+    the background: its report starts your next reply. Do not redo its work; its results can generally be trusted.
 
     When not to use it: to read a specific file or search one or a few known files (do that yourself), for a small
     step, or for a step that needs the previous step's result.
