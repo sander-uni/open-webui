@@ -62,13 +62,13 @@
 	$: ({ state, error } = missing
 		? { state: 'failed' as SubagentState, error: $i18n.t('This sub-agent chat no longer exists.') }
 		: (outcome ?? subagentState(dispatch, run.latest ? child?.status : 'done', messages, loaded)));
-	$: onState(state);
 	$: busy = state === 'running' || state === 'queued' || state === 'paused' || state === 'starting';
 	// fork (multi-chat slots): its reply waits in the model manager's line for a free slot (the owner's chats first)
 	$: lastReplyId = [...messages].reverse().find((message) => message.role === 'assistant')?.id ?? '';
 	$: slotWaiting =
 		state === 'running' && !!lastReplyId && ($managerState?.slot_wait ?? []).some((e) => e?.message === lastReplyId);
 	$: shownState = (slotWaiting ? 'queued' : state) as SubagentState;
+	$: onState(shownState); // r1 Gemini #4: the group header counts what the rows show
 	$: activity = latestActivity(messages);
 	$: steps = countSteps(messages);
 	$: seconds = workedSeconds(messages, now, state === 'running', chatUpdatedAt);
@@ -235,7 +235,7 @@
 
 <div
 	class="subagent-thread w-full min-w-0 {compactPreview ? 'text-xs' : 'text-[0.90625rem]'}"
-	data-state={state}
+	data-state={shownState}
 	data-chat-id={chatId}
 >
 	<button

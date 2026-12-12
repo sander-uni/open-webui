@@ -141,6 +141,7 @@ def world(monkeypatch):
     monkeypatch.setattr(sa, 'chat_run_settings', run_settings)
     monkeypatch.setattr(sa, '_lead_run', lead_run)
     monkeypatch.setattr(sa, 'get_subagent_capacity', capacity)
+    monkeypatch.setattr(sa, 'get_subagent_room', capacity)  # multi-chat slots: the room sub-agents may use now
     monkeypatch.setattr(sa, 'list_task_ids_by_item_id', task_ids)
     monkeypatch.setattr(sa, 'insert_internal_message', insert)
     monkeypatch.setattr(sa, 'process_pending_internal_messages', process)

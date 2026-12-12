@@ -257,3 +257,16 @@ def test_subagents_leave_slots_to_running_chats(monkeypatch):
         await asyncio.gather(*tasks)
 
     asyncio.run(scenario())
+
+
+def test_admin_limit_and_free_engine_slots_are_separate(monkeypatch):
+    # r1 Sol #2 / Gemini #1: the owner's chats take engine slots, not the admin's sub-agent limit
+    slots(monkeypatch, 8, 2)
+    assert asyncio.run(sa.get_subagent_room(request(), 'm', 2)) == 2  # 6 engine slots free, admin limit 2
+    assert asyncio.run(sa.get_subagent_room(request(), 'm', None)) == 6
+    assert asyncio.run(sa.get_subagent_room(request(), 'm', 0)) == 6  # 0 = no admin limit, as before
+    slots(monkeypatch, 4, 5)
+    assert asyncio.run(sa.get_subagent_room(request(), 'm', 3)) == 0  # chats hold every slot
+    slots(monkeypatch, None, 0)
+    assert asyncio.run(sa.get_subagent_room(request(), 'm', 3)) == 3
+    assert asyncio.run(sa.get_subagent_room(request(), 'm', None)) is None
