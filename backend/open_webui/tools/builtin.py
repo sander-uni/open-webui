@@ -1928,6 +1928,10 @@ async def delegate_task(
     except asking the user, starting sub-agents, timers, changing memory and creating tools or skills). It runs in
     the background: its report starts your next reply. Do not redo its work; its results can generally be trusted.
 
+    When to use it: work with parts that do not depend on each other (several searches or sources to check, separate
+    files or modules to write), or a broad search where you do not yet know where the answer is. Use it on your own
+    judgment; the user does not need to ask for sub-agents. Launch several at once whenever the parts allow it.
+
     When not to use it: to read a specific file or search one or a few known files (do that yourself), for a small
     step, or for a step that needs the previous step's result.
 

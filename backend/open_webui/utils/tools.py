@@ -1027,7 +1027,7 @@ async def get_builtin_tools(
             subagent_models = await get_subagent_models(request, UserModel(**user), model) if user else []
             if subagent_models:
                 properties['model_id']['enum'] = [model['id'] for model in subagent_models]
-                spec['description'] += f' Available models: {JSONCodec.dumps(subagent_models)}'
+                spec['description'] += f'\n\nAvailable models: {JSONCodec.dumps(subagent_models)}'
             else:
                 properties.pop('model_id', None)
             # fork: the sub-agent types (opencode-style), built in and from <DATA_DIR>/agents/*.md
@@ -1046,14 +1046,14 @@ async def get_builtin_tools(
             max_async = int(max_async) if max_async and int(max_async) > 0 else None
             capacity = await get_subagent_capacity(request, model.get('id', ''), max_async)
             if capacity == 1:
-                spec['description'] += ' On this model sub-agents run one at a time; more wait their turn.'
+                spec['description'] += '\n\nOn this model sub-agents run one at a time; more wait their turn.'
             elif capacity:
                 spec['description'] += (
-                    f' Up to {capacity} sub-agents run at the same time; more wait for a free slot. To run tasks in '
+                    f'\n\nUp to {capacity} sub-agents run at the same time; more wait for a free slot. To run tasks in '
                     'parallel, call delegate_task several times in the same reply.'
                 )
             else:
-                spec['description'] += ' To run tasks in parallel, call delegate_task several times in the same reply.'
+                spec['description'] += '\n\nTo run tasks in parallel, call delegate_task several times in the same reply.'
 
         tools_dict[func.__name__] = {
             'tool_id': f'builtin:{func.__name__}',
