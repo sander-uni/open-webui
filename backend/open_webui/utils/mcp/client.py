@@ -7,6 +7,7 @@ from contextlib import AsyncExitStack
 from typing import Optional
 from urllib.parse import urlsplit
 
+import anyio
 import httpx2
 from jsonschema import Draft202012Validator, FormatChecker
 from mcp import Client
@@ -77,18 +78,19 @@ async def check_reachable(url: str) -> None:
     if parts.scheme in urllib.request.getproxies() and not urllib.request.proxy_bypass(host):
         return
     try:
-        # Happy Eyeballs: a hostname whose first address drops packets still gets its other addresses tried.
-        _, writer = await asyncio.wait_for(
-            asyncio.open_connection(host, port, happy_eyeballs_delay=min(0.25, MCP_CONNECT_PROBE_TIMEOUT / 4)),
-            MCP_CONNECT_PROBE_TIMEOUT,
-        )
-    except (OSError, asyncio.TimeoutError) as e:
+        # anyio (as the SDK's httpx transport): Happy Eyeballs on both uvloop and stdlib asyncio, so a hostname
+        # whose first address drops packets still gets its other addresses tried. uvloop's own create_connection
+        # rejects happy_eyeballs_delay.
+        with anyio.fail_after(MCP_CONNECT_PROBE_TIMEOUT):
+            stream = await anyio.connect_tcp(
+                host, port, happy_eyeballs_delay=min(0.25, MCP_CONNECT_PROBE_TIMEOUT / 4)
+            )
+    except (OSError, TimeoutError) as e:
         raise MCPServerUnreachable(
             f'no TCP connection to {host}:{port} ({type(e).__name__}; probe timeout {MCP_CONNECT_PROBE_TIMEOUT:g} s)'
         ) from e
-    writer.close()
     try:
-        await writer.wait_closed()
+        await stream.aclose()
     except OSError:
         pass
 
