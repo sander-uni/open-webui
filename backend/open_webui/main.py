@@ -1395,13 +1395,6 @@ async def chat_completion(
         if is_new_chat:
             metadata['chat_id'] = str(uuid4())
 
-        if not metadata['internal']:
-            # fork (stop the whole tree): the owner writes in a chat they stopped (a lead's or a sub-agent's): its
-            # reports may start replies again
-            from open_webui.utils.subagents import clear_chat_stopped
-
-            clear_chat_stopped(metadata['chat_id'])
-
         # New replies are saved with their task and start in the same write as the turn.
         for assistant_message in message_ids:
             assistant_message['meta'] = {
@@ -2382,24 +2375,22 @@ async def stop_tasks_by_chat_id_endpoint(request: Request, chat_id: str, user=De
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=ERROR_MESSAGES.NOT_FOUND)
     # fork on 0.13.5 (merge review): no reply of this chat takes messages any more; waiting ones go back first
     interjections.end_chat(chat_id, user.id)
-    # fork (stop the whole tree): the owner's stop also stops the chat's sub-agents, and their late reports start no
-    # new reply (marked before anything is stopped, so a report of a sub-agent stopped here is held too)
-    from open_webui.utils.subagents import mark_chat_stopped, stop_subagents_of
 
-    mark_chat_stopped(chat_id)
-    try:
-        await stop_subagents_of(request.app.state.redis, chat_id, user.id)
-    except Exception:
-        log.exception('Failed to stop the sub-agents of chat %s', chat_id)
-    if socket_id:
-        result = await stop_item_tasks(request.app.state.redis, chat_id)
-    else:
+    async def stop_own():
+        if socket_id:
+            return await stop_item_tasks(request.app.state.redis, chat_id)
         task_ids = await Chats.filter_task_ids_by_user_id(
             chat, user.id, await list_task_ids_by_item_id(request.app.state.redis, chat_id)
         )
-        result = {'status': True, 'message': 'No tasks found.'}
+        stopped = {'status': True, 'message': 'No tasks found.'}
         for task_id in task_ids:
-            result = await stop_task(request.app.state.redis, task_id)
+            stopped = await stop_task(request.app.state.redis, task_id)
+        return stopped
+
+    # fork (stop the whole tree): the chat's own tasks, then every sub-agent below it; their reports start no reply
+    from open_webui.utils.subagents import stop_chat_tree
+
+    result = await stop_chat_tree(request.app.state.redis, chat_id, user.id, stop_own)
 
     if not socket_id and str(result.get('message', '')).startswith('No tasks found'):
         messages_map = await Chats.get_messages_map_by_chat_id(chat_id) or {}
