@@ -34,24 +34,33 @@ SUBAGENT_UNDER_CLOUD_RULE = (
 )
 
 
-def swap_policy(kind: str | None, automatic: str | None, internal: bool) -> str | None:
+def swap_policy(kind: str | None, automatic: str | None, internal: bool, later_step: bool = False) -> str | None:
     """X-Model-Swap for a model request. kind: X-Slot-Kind (subagent, task or None); automatic: request.state.model_swap
     ('wait' on a turn nobody typed); internal: a sub-agent's own run. Background tasks and sub-agents' automatic turns:
-    'never' (refused); the owner's chats' automatic turns (reports, messages, timers): 'wait'; anything the owner typed,
-    also inside a sub-agent's thread or held while a reply ran (r1 Sol #4): None, so it may switch as always."""
+    'never' (refused); the owner's chats' automatic turns (reports, messages, timers): 'wait'; the first request of a
+    turn the owner typed, also inside a sub-agent's thread or held while a reply ran (r1 Sol #4): None, so it may
+    switch as always; that turn's later steps (later_step, mark_later_step): 'wait'."""
     if kind == 'task' or internal:  # r2 Gemini #4: only a sub-agent's own run is internal (kind lookup may fail)
         return 'never'
     if automatic in ('wait', 'never'):
         return 'never' if kind == 'subagent' else automatic
+    if later_step:  # a later step of a turn the owner typed, also in a sub-agent's thread (r4 Gemini #1): it waits
+        return 'wait'
     return None
 
 
-def mark_later_step(request) -> None:
+def mark_later_step(form_data: dict) -> dict:
     """A turn's later model requests (its tool loop): only the first request of a turn the owner typed may switch the
     local model; the later ones wait for their model or a free GPU (owner 2026-12-13: his latest choice, a hand load
-    or a message in another chat, wins over a turn still at work). Automatic turns and sub-agents keep their policy."""
-    if getattr(request.state, 'model_swap', None) is None:
-        request.state.model_swap = 'wait'
+    or a message in another chat, wins over a turn still at work). The mark goes on this model's own metadata dict, in
+    place (r4 Gemini #2: a multi-model turn shares the request object between its models, but each model has its own
+    metadata; in place keeps the identity the rest of the turn relies on)."""
+    metadata = form_data.get('metadata')
+    if isinstance(metadata, dict):
+        metadata['later_step'] = True
+    else:
+        form_data['metadata'] = {'later_step': True}
+    return form_data
 
 
 def _info(model: dict | None) -> dict:

@@ -217,7 +217,10 @@ async def get_headers_and_cookies(
         from open_webui.utils.subagent_mixed import SWAP_HEADER, swap_policy
 
         swap = swap_policy(
-            kind, getattr(request.state, 'model_swap', None), getattr(request.state, 'internal', False) is True
+            kind,
+            getattr(request.state, 'model_swap', None),
+            getattr(request.state, 'internal', False) is True,
+            bool((metadata or {}).get('later_step')),
         )
         if swap:
             headers[SWAP_HEADER] = swap

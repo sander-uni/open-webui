@@ -249,13 +249,13 @@ def test_r2_internal_runs_never_switch_even_without_a_kind():
 
 
 def test_later_steps_of_a_typed_turn_wait():
-    typed = SimpleNamespace(state=SimpleNamespace())
-    assert mx.swap_policy(None, getattr(typed.state, 'model_swap', None), False) is None  # its first request may switch
-    mx.mark_later_step(typed)
-    assert mx.swap_policy(None, typed.state.model_swap, False) == 'wait'  # its tool steps wait
-    auto = SimpleNamespace(state=SimpleNamespace(model_swap='wait'))
-    mx.mark_later_step(auto)
-    assert auto.state.model_swap == 'wait'
-    sub = SimpleNamespace(state=SimpleNamespace(internal=True))
-    mx.mark_later_step(sub)
-    assert mx.swap_policy('subagent', sub.state.model_swap, True) == 'never'  # sub-agents are still refused
+    form = {'model': 'qwen4-35b', 'metadata': {'chat_id': 'c1'}}
+    metadata = form['metadata']
+    later = mx.mark_later_step(form)
+    assert later['metadata'] is metadata and metadata == {'chat_id': 'c1', 'later_step': True}  # this model's own dict
+    assert mx.swap_policy(None, None, False) is None  # the first request of a typed turn may switch
+    assert mx.swap_policy(None, None, False, True) == 'wait'  # its tool steps wait
+    assert mx.swap_policy('subagent', None, False, True) == 'wait'  # r4 Gemini #1: typed in a sub-agent's thread
+    assert mx.swap_policy('subagent', 'wait', False, True) == 'never'  # a sub-agent's automatic turn stays refused
+    assert mx.swap_policy('subagent', None, True, True) == 'never'  # a sub-agent's own run stays refused
+    assert mx.swap_policy(None, 'wait', False, True) == 'wait'  # an automatic lead turn waits as before
