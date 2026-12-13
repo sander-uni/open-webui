@@ -46,6 +46,14 @@ def swap_policy(kind: str | None, automatic: str | None, internal: bool) -> str 
     return None
 
 
+def mark_later_step(request) -> None:
+    """A turn's later model requests (its tool loop): only the first request of a turn the owner typed may switch the
+    local model; the later ones wait for their model or a free GPU (owner 2026-12-13: his latest choice, a hand load
+    or a message in another chat, wins over a turn still at work). Automatic turns and sub-agents keep their policy."""
+    if getattr(request.state, 'model_swap', None) is None:
+        request.state.model_swap = 'wait'
+
+
 def _info(model: dict | None) -> dict:
     return (model or {}).get('info') or {}
 

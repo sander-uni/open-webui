@@ -246,3 +246,16 @@ def test_r2_ablate_reading_and_fail_closed(monkeypatch):
 
 def test_r2_internal_runs_never_switch_even_without_a_kind():
     assert mx.swap_policy(None, None, True) == 'never'  # Gemini #4: the chat-type lookup failed
+
+
+def test_later_steps_of_a_typed_turn_wait():
+    typed = SimpleNamespace(state=SimpleNamespace())
+    assert mx.swap_policy(None, getattr(typed.state, 'model_swap', None), False) is None  # its first request may switch
+    mx.mark_later_step(typed)
+    assert mx.swap_policy(None, typed.state.model_swap, False) == 'wait'  # its tool steps wait
+    auto = SimpleNamespace(state=SimpleNamespace(model_swap='wait'))
+    mx.mark_later_step(auto)
+    assert auto.state.model_swap == 'wait'
+    sub = SimpleNamespace(state=SimpleNamespace(internal=True))
+    mx.mark_later_step(sub)
+    assert mx.swap_policy('subagent', sub.state.model_swap, True) == 'never'  # sub-agents are still refused

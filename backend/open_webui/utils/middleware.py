@@ -6663,6 +6663,9 @@ async def streaming_chat_response_handler(response, ctx):
                             )
                         new_form_data = normalize_messages_for_model(new_form_data)
 
+                        from open_webui.utils.subagent_mixed import mark_later_step
+
+                        mark_later_step(request)  # fork (mixed sub-agents): later steps never switch the local model
                         res = await generate_chat_completion(
                             request,
                             new_form_data,
@@ -6870,6 +6873,9 @@ async def streaming_chat_response_handler(response, ctx):
 
                             new_form_data = normalize_messages_for_model(new_form_data)
 
+                            from open_webui.utils.subagent_mixed import mark_later_step
+
+                            mark_later_step(request)  # fork (mixed sub-agents): later steps never switch the model
                             res = await generate_chat_completion(
                                 request,
                                 new_form_data,
