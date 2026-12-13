@@ -47,7 +47,20 @@
 			? (state?.slot_wait ?? []).find((e) => e?.message === messageId && e?.kind !== 'task')
 			: null;
 	$: slotText = slotWait ? slotWaitText(slotWait.position, state?.slots ?? 0, state?.running ?? {}) : '';
-	$: visible = !!offlineId || show || legacy || !!slotWait;
+	// fork (mixed sub-agents): a reply nobody typed waits for its model (it never switches models), or for a media job
+	$: parked =
+		inline && messageId && !offlineId && !slotWait
+			? (state?.waits ?? []).find(
+					(e) => e?.message === messageId && e?.kind !== 'task' && (e?.why === 'switch' || e?.why === 'media')
+				)
+			: null;
+	$: onGpu = (state?.phase === 'loading' ? state?.target : state?.model) || state?.switch_to || '';
+	$: parkedText = !parked
+		? ''
+		: parked.why === 'media'
+			? 'Waiting: a media job has the GPU. This reply starts by itself after it.'
+			: `Waiting for ${model?.name ?? id}: ${onGpu || 'another model'} is on the GPU (chosen in another chat). This reply never switches models; it starts by itself when ${model?.name ?? id} is back or the GPU is free.`;
+	$: visible = !!offlineId || show || legacy || !!slotWait || !!parked;
 	const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
 	const slotWaitText = (position: number, slots: number, running: Record<string, number>) => {
 		const parts = [
@@ -101,6 +114,8 @@
 				<p>{offlineHelp}</p>
 			{:else if slotWait}
 				<p>{slotText}</p>
+			{:else if parked}
+				<p>{parkedText}</p>
 			{:else if show && (!op || op.model !== id) && !error}
 				<p class="font-medium">{view.primary}</p>
 				<p>{admin ? (view.admin_why ?? view.why) : view.why}</p>

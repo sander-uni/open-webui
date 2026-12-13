@@ -203,11 +203,34 @@ async def apply_subagent_type(request: Request, meta: dict) -> None:
 
 
 async def get_subagent_models(request: Request, user: UserModel, model: dict) -> list[dict]:
+    """The models delegate_task offers besides the lead's own. fork (mixed sub-agents): a cloud (codex/*) lead gets
+    the local models marked for cloud leads (narrowed by meta.subagents.model_ids when set) and never its own model; a
+    local lead only presets of its own engine's model (never another local model, never a cloud one)."""
+    from open_webui.utils.subagent_mixed import base_id, is_cloud_lead_id, is_cloud_safe, manager_state
+
     subagents = (model.get('info', {}).get('meta') or {}).get('subagents') or {}
     model_ids = subagents.get('model_ids') or []
-    if not model_ids:
-        return []
-    candidates = [model for model_id, model in request.app.state.MODELS.items() if model_id in model_ids]
+    models = request.app.state.MODELS
+    lead_id = model.get('id') or ''
+    lead_base = (model.get('info') or {}).get('base_model_id') or base_id(models, lead_id)
+    if is_cloud_lead_id(models, lead_id) or is_cloud_lead_id(models, lead_base):
+        state = await manager_state()
+        managed = set(state.get('managed') or []) if state else None
+        candidates = [
+            candidate
+            for candidate_id, candidate in models.items()
+            if is_cloud_safe(models, candidate, managed) and (not model_ids or candidate_id in model_ids)
+        ]
+    else:
+        if not model_ids:
+            return []
+        candidates = [
+            candidate
+            for candidate_id, candidate in models.items()
+            if candidate_id in model_ids
+            and base_id(models, candidate_id) == lead_base
+            and not is_cloud_lead_id(models, candidate_id)
+        ]
     return [
         {
             'id': model['id'],
@@ -654,6 +677,10 @@ async def process_pending_internal_messages(
 
         request = await _build_request(source_request, user.id, internal=False)
         request.state.chat_context = chat_context
+        if kind != 'queued':
+            # fork (mixed sub-agents): nobody typed this turn (reports, messages, timers): it never switches the local
+            # model; it waits until its model is back or the GPU is free (model manager 0.29.0, X-Model-Swap: wait)
+            request.state.model_swap = 'wait'
         await source_request.app.state.CHAT_COMPLETION_HANDLER(request, form_data, user=user)
 
 
@@ -884,6 +911,12 @@ def _report_text(
         lines.append(f'The subagent did not complete successfully.{detail}')
         if result.get('summary'):
             lines.extend(['Partial output:', result['summary']])
+        if 'never switch' in str(result.get('error') or ''):
+            # fork (mixed sub-agents): stopped because the owner put another model on the GPU; its work is kept
+            lines.append(
+                f'Its model was replaced on the GPU, so it stopped. Its work so far is kept: continue it with '
+                f'delegate_task(subagent_id="{chat_id}", ...) once its model is loaded again, or tell the owner.'
+            )
     return '\n'.join(lines)
 
 
@@ -987,6 +1020,13 @@ async def continue_subagent(
     except Exception as exc:
         return f'Error: the sub-agent cannot be continued: {getattr(exc, "detail", exc)}'
     model_id = run['model_id']
+    from open_webui.utils.subagent_mixed import check_local_model, is_cloud_lead_id
+
+    if is_cloud_lead_id(request.app.state.MODELS, model_id):
+        return 'Error: sub-agents never run on cloud models; start a new sub-agent on a local model instead.'
+    refused = await check_local_model(request, model_id)  # fork (mixed sub-agents): never switches the local model
+    if refused:
+        return refused
     lead_run = await _lead_run(request, metadata, user.id, parent_chat_id, True)
     # The tools, skills, filters, features and variables a new sub-agent of the lead gets now (its own replies do not
     # keep them); the chat keeps its system prompt, model and machine. Its type still limits the tools on every turn.
@@ -1218,16 +1258,47 @@ async def delegate(
     run = await _lead_run(request, metadata, user_data['id'], parent_chat_id, background)
     if not run.get('model_id'):
         return 'Error: model context is required.'
-    if model_id:
+    # fork (mixed sub-agents): a cloud (codex/*) lead's sub-agents run on local models only
+    from open_webui.utils.subagent_mixed import (
+        SUBAGENT_UNDER_CLOUD_RULE,
+        base_id,
+        check_local_model,
+        is_cloud_lead_id,
+        manager_state,
+        pick_loaded,
+    )
+
+    all_models = request.app.state.MODELS
+    cloud_lead = is_cloud_lead_id(all_models, run['model_id'])
+    if model_id or cloud_lead:
         available_models = await get_subagent_models(request, UserModel(**user_data), metadata.get('model') or {})
         available_ids = [model['id'] for model in available_models]
+        if cloud_lead and not model_id:
+            model_id = pick_loaded(all_models, available_ids, await manager_state(fresh=True))
+            if not model_id:
+                return (
+                    'Error: name the local model in model_id. '
+                    + (
+                        f'Available models: {", ".join(available_ids)}.'
+                        if available_ids
+                        else 'None is available: the owner has marked no local model for cloud leads.'
+                    )
+                )
         if model_id not in available_ids:
             return (
                 f'Error: model {model_id} is not available for sub-agents. '
                 f'Available models: {", ".join(available_ids) or "none"}. '
-                'Omit model_id to use the current model.'
+                + ('Sub-agents of a cloud lead run on these local models only.' if cloud_lead else 'Omit model_id to use the current model.')
             )
     model_id = model_id or run['model_id']
+    if is_cloud_lead_id(all_models, model_id):
+        return 'Error: sub-agents never run on cloud models; the owner allows local sub-agents only.'
+    if cloud_lead:
+        refused = await check_local_model(request, model_id)
+        if refused:
+            return refused
+    # another model than the lead's: its own preset (system prompt, params) applies, not the lead's
+    other_model = base_id(all_models, model_id) != base_id(all_models, run['model_id'])
     delegated_files = []
     if file_ids:
         requested_file_ids = {str(file_id) for file_id in file_ids if file_id}
@@ -1285,11 +1356,14 @@ async def delegate(
         prompt = f'{task}\n\n## Context\n{context}' if context else task
         prompt_files = delegated_files
         chat_context = copy.deepcopy(run.get('chat_context') or {})
+        if other_model:  # fork (mixed sub-agents): not the lead's system prompt or chat params (a cloud model's)
+            chat_context['messages'], chat_context['params'] = [], {}
         system_messages = add_or_update_system_message(
             f'{str(config.get("subagents.system_prompt") or "").strip() or DEFAULT_SUBAGENT_SYSTEM_PROMPT}\n\n'
             f'The lead agent is chat {parent_chat_id}. The lead gets your final reply, so put all findings there. '
             'Message it only if you are blocked.'
-            + (f'\n\n## Your role: {agent_type.name}\n{agent_type.prompt}' if agent_type.prompt else ''),
+            + (f'\n\n## Your role: {agent_type.name}\n{agent_type.prompt}' if agent_type.prompt else '')
+            + (f'\n\n{SUBAGENT_UNDER_CLOUD_RULE}' if cloud_lead else ''),
             [*chat_context.get('messages', [])],
             append=True,
         )

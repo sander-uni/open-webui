@@ -1024,12 +1024,37 @@ async def get_builtin_tools(
 
             parameters = spec.get('parameters', {})
             properties = parameters.get('properties', {})
+            from open_webui.utils.subagent_mixed import (
+                CLOUD_LEAD_RULE,
+                is_cloud_lead_id,
+                manager_state,
+                pick_loaded,
+            )
+
             subagent_models = await get_subagent_models(request, UserModel(**user), model) if user else []
+            # fork (mixed sub-agents): a cloud lead's sub-agents run on the local models offered here only
+            cloud_lead = is_cloud_lead_id(request.app.state.MODELS, model.get('id', ''))
+            capacity_model = model.get('id', '')
             if subagent_models:
                 properties['model_id']['enum'] = [model['id'] for model in subagent_models]
                 spec['description'] += f'\n\nAvailable models: {JSONCodec.dumps(subagent_models)}'
             else:
                 properties.pop('model_id', None)
+            if cloud_lead:
+                choices = [entry['id'] for entry in subagent_models]
+                loaded = pick_loaded(request.app.state.MODELS, choices, await manager_state())
+                capacity_model = loaded or ''
+                spec['description'] += f'\n\n{CLOUD_LEAD_RULE}' + (
+                    f' Loaded now: {loaded} (the default when model_id is omitted).'
+                    if loaded
+                    else ' No offered local model is loaded now: name one in model_id (the first sub-agent loads it).'
+                    if choices
+                    else ' The owner has marked no local model for cloud leads, so delegate_task cannot start one now.'
+                )
+                if 'model_id' in properties:
+                    properties['model_id']['description'] = (
+                        'The local model the sub-agent runs on. Omit it to use the loaded one.'
+                    )
             # fork: the sub-agent types (opencode-style), built in and from <DATA_DIR>/agents/*.md
             from open_webui.utils.subagent_agents import load_agents
 
@@ -1044,7 +1069,7 @@ async def get_builtin_tools(
 
             max_async = config.get('subagents.max_async')
             max_async = int(max_async) if max_async and int(max_async) > 0 else None
-            capacity = await get_subagent_capacity(request, model.get('id', ''), max_async)
+            capacity = await get_subagent_capacity(request, capacity_model, max_async) if capacity_model else None
             if capacity == 1:
                 spec['description'] += '\n\nOn this model sub-agents run one at a time; more wait their turn.'
             elif capacity:

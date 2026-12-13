@@ -25,6 +25,8 @@ export type ManagerState = {
 	slots?: number | null;
 	running?: Record<string, number>;
 	slot_wait?: { position: number; kind: string; message: string | null; waited_s: number }[];
+	// modelmgr 0.29.0: every waiting reply and why (slot, load, media = a ComfyUI job first, switch = another model)
+	waits?: { message: string; kind: string; why: 'slot' | 'load' | 'media' | 'switch'; waited_s: number }[];
 	toolbox_slot?: {
 		enabled: boolean;
 		phase: 'idle' | 'loading' | 'ready' | 'unloading';

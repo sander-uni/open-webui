@@ -65,8 +65,17 @@
 	$: busy = state === 'running' || state === 'queued' || state === 'paused' || state === 'starting';
 	// fork (multi-chat slots): its reply waits in the model manager's line for a free slot (the owner's chats first)
 	$: lastReplyId = [...messages].reverse().find((message) => message.role === 'assistant')?.id ?? '';
+	// fork (mixed sub-agents): or waits while a media job (another chat's too) or a load has the GPU (modelmgr 0.29.0)
+	$: waitWhy =
+		state === 'running' && !!lastReplyId
+			? (($managerState?.waits ?? []).find((e) => e?.message === lastReplyId)?.why ?? '')
+			: '';
 	$: slotWaiting =
-		state === 'running' && !!lastReplyId && ($managerState?.slot_wait ?? []).some((e) => e?.message === lastReplyId);
+		(state === 'running' &&
+			!!lastReplyId &&
+			($managerState?.slot_wait ?? []).some((e) => e?.message === lastReplyId)) ||
+		waitWhy === 'media' ||
+		waitWhy === 'load';
 	$: shownState = (slotWaiting ? 'queued' : state) as SubagentState;
 	$: onState(shownState); // r1 Gemini #4: the group header counts what the rows show
 	$: activity = latestActivity(messages);
@@ -224,7 +233,11 @@
 		})[state];
 
 	$: activityText =
-		shownState === 'queued' || state === 'paused'
+		shownState === 'queued' && waitWhy === 'media'
+			? $i18n.t('Waiting: a media job has the GPU')
+			: shownState === 'queued' && waitWhy === 'load'
+				? $i18n.t('Waiting for the model to load')
+				: shownState === 'queued' || state === 'paused'
 			? stateLabel(shownState)
 			: state === 'failed' || state === 'stopped'
 				? error || stateLabel(state)

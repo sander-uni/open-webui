@@ -64,6 +64,7 @@
 	import ChevronLeft from '$lib/components/icons/ChevronLeft.svelte';
 	import ChevronRight from '$lib/components/icons/ChevronRight.svelte';
 	import ModelSettingsSection from './ModelSettingsSection.svelte';
+	import ModelSettingToggle from './ModelSettingToggle.svelte';
 	import ProviderDetails from './ProviderDetails.svelte';
 	import LanguageModeSelect from '$lib/components/common/LanguageModeSelect.svelte';
 	import LocalizedPromptSuggestions from './LocalizedPromptSuggestions.svelte';
@@ -232,7 +233,7 @@
 			background_image_url: null as string | null,
 			voice: undefined as { voice?: string } | undefined,
 			voice_avatar: null as VoiceAvatarConfig | null,
-			subagents: undefined as { model_ids: string[] } | undefined,
+			subagents: undefined as { model_ids?: string[]; cloud_safe?: boolean } | undefined,
 			description: '',
 			i18n: {} as Record<string, Record<string, any>>,
 			suggestion_prompts: null,
@@ -262,6 +263,8 @@
 	let knowledge = [];
 	let toolIds = [];
 	let subagents = { model_ids: [] as string[] };
+	// fork (mixed sub-agents): this local model may work as a sub-agent for cloud (ChatGPT) leads
+	let cloudSafe = false;
 	let skillIds = [];
 	let skillsList = [];
 
@@ -470,8 +473,11 @@
 		if (edit) delete modelInfo.access_grants;
 		else modelInfo.access_grants = accessGrants;
 		modelInfo.meta.capabilities = capabilities;
-		if (subagents.model_ids.length > 0) {
-			modelInfo.meta.subagents = { model_ids: subagents.model_ids };
+		if (subagents.model_ids.length > 0 || cloudSafe) {
+			modelInfo.meta.subagents = {
+				...(subagents.model_ids.length > 0 ? { model_ids: subagents.model_ids } : {}),
+				...(cloudSafe ? { cloud_safe: true } : {})
+			};
 		} else {
 			delete modelInfo.meta.subagents;
 		}
@@ -805,6 +811,7 @@
 
 			toolIds = model?.meta?.toolIds ?? defaultMeta.toolIds ?? [];
 			subagents = { model_ids: model?.meta?.subagents?.model_ids ?? [] };
+			cloudSafe = model?.meta?.subagents?.cloud_safe === true;
 			skillIds = model?.meta?.skillIds ?? [];
 			filterIds = model?.meta?.filterIds ?? [];
 			defaultFilterIds = model?.meta?.defaultFilterIds ?? [];
@@ -1856,6 +1863,18 @@
 												on:clear={() => (subagents.model_ids = [])}
 											/>
 										</ModelSettingsSection>
+									{/if}
+									{#if $config?.features?.enable_subagents && $visibleControls['model_editor.tools.subagents']}
+										<!-- fork (mixed sub-agents): a local model a ChatGPT lead may use as a sub-agent -->
+										<ModelSettingToggle
+											label={$i18n.t('May work for cloud leads')}
+											description={$i18n.t(
+												'A ChatGPT (codex) lead may run sub-agents on this local model. Their reports go to the cloud model: never turn this on for ablated or NSFW models.'
+											)}
+											checked={cloudSafe}
+											disabled={readOnly}
+											on:change={(e) => (cloudSafe = e.detail)}
+										/>
 									{/if}
 									<ModelSettingsSection
 										label={$i18n.t('Voice')}

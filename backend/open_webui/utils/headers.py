@@ -212,6 +212,13 @@ async def get_headers_and_cookies(
             kind = await request_slot_kind(metadata)
             if kind:
                 headers[SLOT_KIND_HEADER] = kind
+            # fork (mixed sub-agents): only the owner switches the local model. Sub-agents and background tasks are
+            # refused when another model is loaded; a turn nobody typed (a lead answering reports) waits for its model
+            from open_webui.utils.subagent_mixed import SWAP_HEADER
+
+            swap = 'never' if kind in ('subagent', 'task') else getattr(request.state, 'model_swap', None)
+            if swap in ('never', 'wait'):
+                headers[SWAP_HEADER] = swap
 
     token = None
     auth_type = config.get('auth_type')
