@@ -736,15 +736,17 @@ async def _reload_pages(chat_ids, user_id: str) -> None:
         log.exception('Failed to tell open pages to reload')
 
 
-async def _tasks_left(redis, chat_ids, timeout: float = 30.0) -> None:
-    """Wait (bounded) until these chats run no task: a sub-agent stopped a moment earlier by its own Stop may still be
-    ending, and its report must meet this Stop's mark."""
+async def _wait_ending(redis, ending: dict, timeout: float = 10.0) -> None:
+    """Wait (bounded) for tasks another Stop was already ending ({chat: task ids}; stop_task found them gone from its
+    list while they still clean up): their reports must still meet this Stop's mark."""
     loop = asyncio.get_running_loop()
     end = loop.time() + timeout
-    while loop.time() < end:
-        if not any([await list_task_ids_by_item_id(redis, chat_id) for chat_id in chat_ids]):
-            return
-        await asyncio.sleep(0.1)
+    while ending and loop.time() < end:
+        for chat_id in list(ending):
+            if not set(ending[chat_id]) & set(await list_task_ids_by_item_id(redis, chat_id)):
+                ending.pop(chat_id)
+        if ending:
+            await asyncio.sleep(0.1)
 
 
 async def stop_tree(redis, chat_id: str, user_id: str, stop_own):
@@ -756,8 +758,10 @@ async def stop_tree(redis, chat_id: str, user_id: str, stop_own):
 
     marked = [chat_id]
     _tree_stops[chat_id] = _tree_stops.get(chat_id, 0) + 1
+    _child_waiters.pop(chat_id, None)  # (a sub-agent's own Stop: a follow-up starts a new run, it joins no dying one)
     try:
-        dropped = [chat_id] if await _drop_waiting(chat_id, user_id) else []
+        if await _drop_waiting(chat_id, user_id):
+            await _reload_pages([chat_id], user_id)  # before anything ends: an open page must not save it back
         result = await stop_own()
         task_ids, todo, seen = [], [(chat_id, 0)], {chat_id}
         while todo:
@@ -779,24 +783,27 @@ async def stop_tree(redis, chat_id: str, user_id: str, stop_own):
                     _child_waiters.pop(child_id, None)  # a follow-up starts a new run instead of joining a dying one
                     try:
                         if await _drop_waiting(child_id, user_id):
-                            dropped.append(child_id)
+                            await _reload_pages([child_id], user_id)
                     except Exception:
                         log.exception('Failed to drop the waiting messages of chat %s', child_id)
-                    task_ids += ids
+                    task_ids += [(child_id, task_id) for task_id in ids]
                 if depth < 4:
                     todo.append((child_id, depth + 1))
 
-        async def stop(task_id: str) -> None:
+        ending: dict[str, list[str]] = {}
+
+        async def stop(child_id: str, task_id: str) -> None:
             try:
-                await stop_task(redis, task_id)
+                stopped = await stop_task(redis, task_id)
+                if stopped and stopped.get('status') is False:  # another Stop is already ending it
+                    ending.setdefault(child_id, []).append(task_id)
             except asyncio.CancelledError:
                 raise
             except Exception:  # one that fails to stop cleanly keeps no other running
                 log.exception('Failed to stop sub-agent task %s', task_id)
 
-        await asyncio.gather(*(stop(task_id) for task_id in dict.fromkeys(task_ids)))
-        await _tasks_left(redis, marked[1:])
-        await _reload_pages(dropped, user_id)
+        await asyncio.gather(*(stop(child_id, task_id) for child_id, task_id in dict.fromkeys(task_ids)))
+        await _wait_ending(redis, ending)
         return result
     finally:
         for stopped in marked:
@@ -812,8 +819,6 @@ async def insert_internal_message(
 ) -> str | None:
     """Add a message the user did not write after the chat's latest reply, and answer it once the chat is idle.
     fork: returns the reply it was added under."""
-    if chat_id in _tree_stops and (meta or {}).get('type') in ('subagent', 'message'):
-        return None  # fork (stop the whole tree): the owner is stopping this chat's work; nothing reaches it meanwhile
     message = {
         'id': str(uuid4()),
         'parentId': parent_id,
