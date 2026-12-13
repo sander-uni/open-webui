@@ -2526,7 +2526,7 @@
 															document.getElementById('suggestions-container');
 
 														if (e.key === 'Escape') {
-															stopResponse();
+															stopResponse(true, undefined, true); // fork: sub-agents stop too
 														}
 
 														if (prompt === '' && e.key == 'ArrowUp') {
@@ -3111,7 +3111,7 @@
 													aria-label={$i18n.t('Stop')}
 													class="bg-base-0 hover:bg-base-100 text-base-800 dark:bg-base-700 dark:text-base-0 dark:hover:bg-base-800 transition rounded-full p-[0.3125rem]"
 													on:click={() => {
-														stopResponse();
+														stopResponse(true, undefined, true); // fork: sub-agents stop too
 													}}
 												>
 													<svg

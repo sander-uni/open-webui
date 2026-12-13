@@ -5828,7 +5828,8 @@
 		if (!responseFailed) toast.error(errorMessage);
 	};
 
-	const stopResponse = async (processQueue = true, messageId = history.currentId) => {
+	// fork (stop the whole tree): subagents = the Stop button: its sub-agents stop too
+	const stopResponse = async (processQueue = true, messageId = history.currentId, subagents = false) => {
 		const responseMessage = messageId ? history.messages[messageId] : null;
 		if (responseMessage && (responseMessage.user_id ?? chat?.user_id ?? $user?.id) !== $user?.id)
 			return;
@@ -5842,7 +5843,7 @@
 
 		if (hasTaskIds || hasPendingAssistantResponse) {
 			if ($chatId) {
-				await stopTasksByChatId(localStorage.token, $chatId).catch((error) => {
+				await stopTasksByChatId(localStorage.token, $chatId, subagents).catch((error) => {
 					toast.error(`${error}`);
 					return null;
 				});

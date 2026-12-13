@@ -1,6 +1,6 @@
-"""fork (stop the whole tree): the owner's Stop of a chat also stops every sub-agent below it (each runs as a task of
-its own chat); the reports waiting in the chat are kept as 'stopped' first; a stopped sub-agent's own report is kept as
-'stopped' and wakes nobody.
+"""fork (stop the whole tree): the Stop button in a chat (stop endpoint with subagents=true) drops the reports waiting in
+it, stops its own tasks as before, then every sub-agent below it at once (their waiting follow-ups dropped first, none
+can be joined); reports sent while it runs are dropped. Other stops (Send now, a sub-agent's own Stop) are unchanged.
 Run: PYTHONPATH=backend <open webui venv python> -m pytest -q fork/subagents"""
 
 import asyncio
@@ -15,7 +15,7 @@ LEAD, A, B, GRAND, OLD = 'lead', 'child-a', 'child-b', 'grandchild', 'old-child'
 
 def tree_world(monkeypatch, tasks, fail=()):
     tree = {LEAD: [A, B, OLD], A: [GRAND], B: [], GRAND: [], OLD: []}
-    stopped = []
+    log = []
 
     async def children(chat_id, user_id):
         assert user_id == 'u1'
@@ -25,93 +25,96 @@ def tree_world(monkeypatch, tasks, fail=()):
         return list(tasks.get(item_id, []))
 
     async def stop(redis, task_id):
+        log.append(('marks', task_id, set(sa._tree_stops)))
         await asyncio.sleep(0.05)                       # (cancelling takes a moment: they run together)
-        stopped.append(task_id)
+        log.append(('stop', task_id))
         if task_id in fail:
             raise RuntimeError('teardown failed')
         return {'status': True}
 
+    async def drop(chat_id, user_id):
+        log.append(('drop', chat_id))
+
     monkeypatch.setattr(sa.Chats, 'get_children_by_parent_id', children)
     monkeypatch.setattr(sa, 'list_task_ids_by_item_id', task_ids)
     monkeypatch.setattr(T, 'stop_task', stop)
-    return stopped
+    monkeypatch.setattr(sa, '_drop_waiting', drop)
+    sa._tree_stops.clear()
+    return log
 
 
-def test_every_sub_agent_below_is_stopped_together(monkeypatch):
-    tasks = {LEAD: ['lead_task'], A: ['deleg_a'], B: ['deleg_b1', 'deleg_b2'], GRAND: ['deleg_g']}
-    stopped = tree_world(monkeypatch, tasks)
+def test_stop_button_drops_waiting_stops_own_then_every_sub_agent_together(monkeypatch):
+    tasks = {A: ['deleg_a'], B: ['deleg_b1', 'deleg_b2'], GRAND: ['deleg_g']}
+    log = tree_world(monkeypatch, tasks)
+    sa._child_waiters.update({A: 'deleg_a', B: 'deleg_b1'})
+    own = []
+
+    async def stop_own():
+        own.append(len(log))
+        return {'status': True, 'message': 'own stopped'}
 
     async def run():
         t0 = asyncio.get_running_loop().time()
-        n = await sa.stop_subagents_of(None, LEAD, 'u1')
-        return n, asyncio.get_running_loop().time() - t0
-    n, took = asyncio.run(run())
-    assert n == 4 and sorted(stopped) == ['deleg_a', 'deleg_b1', 'deleg_b2', 'deleg_g']
-    assert 'lead_task' not in stopped                   # the chat's own tasks are the endpoint's (stopped before)
-    assert took < 0.15                                  # together, not one after another
+        result = await sa.stop_tree(None, LEAD, 'u1', stop_own)
+        return result, asyncio.get_running_loop().time() - t0
+    result, took = asyncio.run(run())
+    assert result['message'] == 'own stopped'
+    assert log[0] == ('drop', LEAD) and own == [1]                 # the lead's waiting reports, then its own tasks
+    stops = [e[1] for e in log if e[0] == 'stop']
+    assert sorted(stops) == ['deleg_a', 'deleg_b1', 'deleg_b2', 'deleg_g']
+    drops = [e[1] for e in log if e[0] == 'drop']
+    assert set(drops) == {LEAD, A, B, GRAND}                        # OLD (no task) untouched
+    first_stop = next(i for i, e in enumerate(log) if e[0] == 'marks')
+    assert all(e[0] != 'drop' for e in log[first_stop:])            # every drop before any cancel
+    marks = next(e[2] for e in log if e[0] == 'marks')
+    assert {LEAD, A, B, GRAND} <= marks                             # reports during the stop are dropped
+    assert A not in sa._child_waiters and B not in sa._child_waiters   # no follow-up joins a dying run
+    assert took < 0.15 and sa._tree_stops == {}                     # together; nothing outlives the Stop
 
 
 def test_one_failing_stop_keeps_no_other_running(monkeypatch):
-    stopped = tree_world(monkeypatch, {A: ['deleg_a'], B: ['deleg_b'], GRAND: ['deleg_g']}, fail={'deleg_a'})
-    asyncio.run(sa.stop_subagents_of(None, LEAD, 'u1'))
-    assert sorted(stopped) == ['deleg_a', 'deleg_b', 'deleg_g']
+    log = tree_world(monkeypatch, {A: ['deleg_a'], B: ['deleg_b'], GRAND: ['deleg_g']}, fail={'deleg_a'})
+
+    async def stop_own():
+        return {'status': True}
+    asyncio.run(sa.stop_tree(None, LEAD, 'u1', stop_own))
+    assert sorted(e[1] for e in log if e[0] == 'stop') == ['deleg_a', 'deleg_b', 'deleg_g'] and sa._tree_stops == {}
 
 
-def test_no_sub_agents_nothing_to_stop(monkeypatch):
-    stopped = tree_world(monkeypatch, {})
-    assert asyncio.run(sa.stop_subagents_of(None, B, 'u1')) == 0 and stopped == []
-
-
-def fake_store(monkeypatch, msgs, saved, active=False):
+def fake_store(monkeypatch, msgs, deleted, saved):
     @contextlib.asynccontextmanager
     async def tx(chat_id):
-        yield None, SimpleNamespace(user_id='u1', updated_at=0)
+        yield None, SimpleNamespace(user_id='u1')
 
     async def get_map(chat_id, db=None):
         return msgs
 
-    async def upsert(message_id, chat_id, user_id, message, db=None):
-        saved[message_id] = dict(message)
+    async def delete(chat_id, ids, db=None):
+        deleted.update(ids)
 
-    async def has_active(redis, chat_id):
-        return active
+    async def upsert(message_id, chat_id, user_id, message, db=None):
+        saved[message_id] = list(message.get('childrenIds', []))
 
     monkeypatch.setattr(sa.Chats, '_chat_transaction', tx)
     monkeypatch.setattr(sa.ChatMessages, 'get_messages_map_by_chat_id', get_map)
+    monkeypatch.setattr(sa.ChatMessages, 'delete_message_ids_by_chat_id', delete)
     monkeypatch.setattr(sa.ChatMessages, 'upsert_message', upsert)
-    monkeypatch.setattr(sa, 'has_active_tasks', has_active)
 
 
-def test_hold_keeps_only_waiting_internal_reports(monkeypatch):
+def test_drop_removes_only_waiting_internal_reports(monkeypatch):
     msgs = {
-        'rep': {'role': 'user', 'childrenIds': [], 'meta': {'internal': True, 'type': 'subagent'}},
-        'pend': {'role': 'user', 'childrenIds': [], 'meta': {'internal': True, 'type': 'message', 'status': 'pending'}},
-        'answered': {'role': 'user', 'childrenIds': ['x'], 'meta': {'internal': True, 'type': 'subagent'}},
-        'timer': {'role': 'user', 'childrenIds': [], 'meta': {'internal': True, 'type': 'timer'}},
-        'owner': {'role': 'user', 'childrenIds': [], 'meta': {'status': 'pending'}},   # Send now: still goes
-        'reply': {'role': 'assistant', 'childrenIds': [], 'meta': {}},
+        'r1': {'role': 'assistant', 'childrenIds': ['rep', 'pend', 'timer', 'owner', 'answered'], 'meta': {}},
+        'rep': {'role': 'user', 'parentId': 'r1', 'childrenIds': [], 'meta': {'internal': True, 'type': 'subagent'}},
+        'pend': {'role': 'user', 'parentId': 'r1', 'childrenIds': [],
+                 'meta': {'internal': True, 'type': 'message', 'status': 'pending'}},
+        'answered': {'role': 'user', 'parentId': 'r1', 'childrenIds': ['x'],
+                     'meta': {'internal': True, 'type': 'subagent'}},
+        'timer': {'role': 'user', 'parentId': 'r1', 'childrenIds': [], 'meta': {'internal': True, 'type': 'timer'}},
+        'owner': {'role': 'user', 'parentId': 'r1', 'childrenIds': [], 'meta': {'status': 'pending'}},   # Send now
     }
-    saved = {}
-    fake_store(monkeypatch, msgs, saved)
-    asyncio.run(sa.hold_reports(LEAD, 'u1'))
-    assert {k: v['meta']['status'] for k, v in saved.items()} == {'rep': 'stopped', 'pend': 'stopped'}
+    deleted, saved = set(), {}
+    fake_store(monkeypatch, msgs, deleted, saved)
+    asyncio.run(sa._drop_waiting(LEAD, 'u1'))
+    assert deleted == {'rep', 'pend'}
+    assert saved == {'r1': ['timer', 'owner', 'answered']}          # the parent no longer lists them
 
-
-def test_a_stopped_sub_agents_report_wakes_nobody(monkeypatch):
-    msgs = {'r1': {'id': 'r1', 'role': 'assistant', 'done': True, 'childrenIds': [], 'timestamp': 1}}
-    saved, woken = {}, []
-    fake_store(monkeypatch, msgs, saved)
-
-    async def pending(*a, **k):
-        woken.append(a)
-    monkeypatch.setattr(sa, 'process_pending_internal_messages', pending)
-    req = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(redis=None)))
-    user = SimpleNamespace(id='u1')
-    meta = {'type': 'subagent', 'delegation_id': 'deleg_a'}
-    asyncio.run(sa.insert_internal_message(req, user, LEAD, 'r1', 'report', dict(meta), {'model_id': 'm'}, held=True))
-    report = next(v for k, v in saved.items() if k != 'r1')
-    assert report['meta']['status'] == 'stopped' and report['parentId'] == 'r1' and woken == []
-    saved.clear()
-    asyncio.run(sa.insert_internal_message(req, user, LEAD, 'r1', 'report', dict(meta), {'model_id': 'm'}))
-    report = next(v for k, v in saved.items() if k != 'r1')
-    assert report['meta'].get('status') is None and len(woken) == 1     # a normal report still starts the reply

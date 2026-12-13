@@ -209,10 +209,12 @@ export const stopTask = async (token: string, id: string) => {
 	return res;
 };
 
-export const stopTasksByChatId = async (token: string, chat_id: string) => {
+// fork (stop the whole tree): subagents = also stop every sub-agent below the chat (the Stop button only)
+export const stopTasksByChatId = async (token: string, chat_id: string, subagents = false) => {
 	let error = null;
 
-	const res = await fetch(`${WEBUI_BASE_URL}/api/tasks/chat/${encodeURIComponent(chat_id)}/stop`, {
+	const query = subagents ? '?subagents=true' : '';
+	const res = await fetch(`${WEBUI_BASE_URL}/api/tasks/chat/${encodeURIComponent(chat_id)}/stop${query}`, {
 		method: 'POST',
 		headers: {
 			Accept: 'application/json',
