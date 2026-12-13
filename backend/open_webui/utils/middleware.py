@@ -107,6 +107,7 @@ from open_webui.utils.filter import (
 from open_webui.utils.images.connections import get_requested_image_model
 from open_webui.utils.json_codec import JSONCodec, dumps_bytes
 from open_webui.utils.mcp.apps import MCPAppResult
+from open_webui.utils.mcp.client import MCPServerUnreachable
 from open_webui.utils.memory import (
     add_memory_context,
     memory_context_enabled,
@@ -2833,15 +2834,21 @@ async def process_chat_payload(request, form_data, user, metadata, model):
                                 'type': 'mcp',
                                 'client': client,
                             }
-                    except Exception:
-                        log.exception("Failed to connect to MCP server '%s'", server_id)
+                    except Exception as e:
+                        if isinstance(e, MCPServerUnreachable):
+                            # Fork: the server is off or unreachable: one line, no traceback.
+                            log.warning("MCP server '%s' is unavailable: %s", server_id, e)
+                            description = f"MCP server '{server_id}' is unavailable"
+                        else:
+                            log.exception("Failed to connect to MCP server '%s'", server_id)
+                            description = f"Failed to connect to MCP server '{server_id}'"
                         if event_emitter:
                             await event_emitter(
                                 {
                                     'type': 'status',
                                     'data': {
                                         'action': 'tool_connection',
-                                        'description': f"Failed to connect to MCP server '{server_id}'",
+                                        'description': description,
                                         'error': True,
                                         'done': True,
                                     },

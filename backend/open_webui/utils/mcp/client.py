@@ -2,6 +2,7 @@ import asyncio
 import base64
 import logging
 import math
+import urllib.request
 from contextlib import AsyncExitStack
 from typing import Optional
 from urllib.parse import urlsplit
@@ -15,6 +16,7 @@ from mcp.types import ElicitRequestFormParams, ElicitResult
 from open_webui.env import (
     AIOHTTP_CLIENT_SESSION_TOOL_SERVER_SSL,
     AIOHTTP_CLIENT_TIMEOUT_TOOL_SERVER,
+    MCP_CONNECT_PROBE_TIMEOUT,
     MCP_INITIALIZE_TIMEOUT,
 )
 from open_webui.utils.json_codec import JSONCodec
@@ -49,6 +51,42 @@ def create_httpx_client(headers=None, auth=None):
         # The SDK's transport defaults: reads stay open for long-lived SSE streams.
         timeout=httpx2.Timeout(30, read=300),
     )
+
+
+class MCPServerUnreachable(ConnectionError):
+    """Fork: the server's host:port did not accept a TCP connection (see MCP_CONNECT_PROBE_TIMEOUT)."""
+
+
+async def check_reachable(url: str) -> None:
+    """Fork: fail at once when nothing accepts a TCP connection at the URL's host:port.
+
+    Without this, a host that drops packets (machine off, or a dual-boot machine in its other OS) costs the
+    SDK's discover probe plus the initialize timeout before the connection fails. Skipped when it is off,
+    for URLs it cannot read and when httpx would go through a proxy (the proxy decides then).
+    """
+    if not MCP_CONNECT_PROBE_TIMEOUT or MCP_CONNECT_PROBE_TIMEOUT <= 0:
+        return
+    try:
+        parts = urlsplit(url)
+        host = parts.hostname
+        port = parts.port or {'http': 80, 'https': 443}.get(parts.scheme)
+    except ValueError:
+        return
+    if not host or not port:
+        return
+    if parts.scheme in urllib.request.getproxies() and not urllib.request.proxy_bypass(host):
+        return
+    try:
+        _, writer = await asyncio.wait_for(asyncio.open_connection(host, port), MCP_CONNECT_PROBE_TIMEOUT)
+    except (OSError, asyncio.TimeoutError) as e:
+        raise MCPServerUnreachable(
+            f'no TCP connection to {host}:{port} ({type(e).__name__}; probe timeout {MCP_CONNECT_PROBE_TIMEOUT:g} s)'
+        ) from e
+    writer.close()
+    try:
+        await writer.wait_closed()
+    except OSError:
+        pass
 
 
 class OAuthTokenAuth(httpx2.Auth):
@@ -133,6 +171,9 @@ class MCPClient:
         tether: Optional[dict] = None,
     ):
         self.connect_kwargs = {'url': url, 'headers': headers, 'auth': auth, 'tether': tether}
+        if not tether:
+            # Fork: an unreachable server fails here at once; connect_kwargs stay so a later tool call retries.
+            await check_reachable(url)
         # A failed request makes the SDK cancel the task that opened the session, so it gets its own task.
         connected = asyncio.get_running_loop().create_future()
         self.session_task = asyncio.create_task(self.run_session(url, headers, auth, connected, tether))

@@ -712,6 +712,14 @@ try:
 except (ValueError, TypeError):
     MCP_INITIALIZE_TIMEOUT = 10
 
+# Fork: before an MCP session over HTTP, check that the server's host:port accepts a TCP connection within this many
+# seconds. A server that is off, or a dual-boot machine running its other OS, then fails at once instead of after
+# the SDK's discover probe + initialize timeouts (~20 s with no answer at all). 0 turns the check off.
+try:
+    MCP_CONNECT_PROBE_TIMEOUT = float(os.getenv('MCP_CONNECT_PROBE_TIMEOUT', '1'))
+except (ValueError, TypeError):
+    MCP_CONNECT_PROBE_TIMEOUT = 1.0
+
 
 # AIOHTTP Connection Pool
 
