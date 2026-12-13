@@ -73,6 +73,38 @@ _parent_locks: weakref.WeakValueDictionary[str, asyncio.Lock] = weakref.WeakValu
 # fork: sub-agent chats whose run still waits for their newest reply to report it (chat id -> that run's task id).
 # A follow-up for one of them joins that run; otherwise continuing it starts a new run. Changed under _follow_lock.
 _child_waiters: dict[str, str] = {}
+# fork (stop the whole tree): chats the owner stopped. Their sub-agents' reports that arrive afterwards (a stopped
+# sub-agent still reports) are kept in the chat but start no new reply until the owner writes in it again.
+_stopped_chats: set[str] = set()
+
+
+def mark_chat_stopped(chat_id: str) -> None:
+    _stopped_chats.add(chat_id)
+
+
+def clear_chat_stopped(chat_id: str) -> None:
+    _stopped_chats.discard(chat_id)
+
+
+def is_chat_stopped(chat_id: str) -> bool:
+    return chat_id in _stopped_chats
+
+
+async def stop_subagents_of(redis, chat_id: str, user_id: str, depth: int = 0) -> int:
+    """fork: stop every running or queued sub-agent of this chat (and theirs), the owner's stop of the lead. Each
+    sub-agent runs as a task of its own chat, so stopping the lead's chat alone left them running. Returns how many
+    tasks were stopped."""
+    from open_webui.tasks import stop_task
+
+    stopped = 0
+    for child in await Chats.get_children_by_parent_id(chat_id, user_id):
+        child_id = child[0]  # (not marked: the lead may continue it later; only the stopped chat holds its reports)
+        for task_id in list(await list_task_ids_by_item_id(redis, child_id)):
+            await stop_task(redis, task_id)
+            stopped += 1
+        if depth < 4:
+            stopped += await stop_subagents_of(redis, child_id, user_id, depth + 1)
+    return stopped
 _follow_locks: weakref.WeakValueDictionary[str, asyncio.Lock] = weakref.WeakValueDictionary()
 
 
@@ -432,6 +464,8 @@ async def process_pending_internal_messages(
 ) -> None:
     """Answer pending messages once the chat is idle. With reply_id, answer only the messages queued under that
     reply as soon as it is saved, without waiting for its follow-ups, title and other background work."""
+    if is_chat_stopped(parent_chat_id):  # fork: the owner stopped this chat; its reports wait for the owner
+        return
     lock = _parent_locks.setdefault(parent_chat_id, asyncio.Lock())
     if reply_id is None:
         while await has_active_tasks(source_request.app.state.redis, parent_chat_id):
@@ -1108,6 +1142,7 @@ async def continue_subagent(
             # A reply the user started in its chat ends first.
             while await _other_tasks(request, child_id, continuation_id):
                 await asyncio.sleep(1)
+            clear_chat_stopped(child_id)  # fork: the lead continues it on purpose (the owner may have stopped it)
             current = await Chats.get_chat_by_id(child_id)
             reply_id = await insert_internal_message(
                 request,
