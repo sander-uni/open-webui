@@ -758,10 +758,14 @@ async def stop_tree(redis, chat_id: str, user_id: str, stop_own):
 
     marked = [chat_id]
     _tree_stops[chat_id] = _tree_stops.get(chat_id, 0) + 1
-    _child_waiters.pop(chat_id, None)  # (a sub-agent's own Stop: a follow-up starts a new run, it joins no dying one)
     try:
-        if await _drop_waiting(chat_id, user_id):
-            await _reload_pages([chat_id], user_id)  # before anything ends: an open page must not save it back
+        async with _follow_lock(chat_id):  # (a sub-agent's own Stop: a joining follow-up lands first, none joins after)
+            _child_waiters.pop(chat_id, None)
+        try:
+            if await _drop_waiting(chat_id, user_id):
+                await _reload_pages([chat_id], user_id)  # before anything ends: an open page must not save it back
+        except Exception:
+            log.exception('Failed to drop the waiting messages of chat %s', chat_id)
         result = await stop_own()
         task_ids, todo, seen = [], [(chat_id, 0)], {chat_id}
         while todo:
@@ -780,7 +784,8 @@ async def stop_tree(redis, chat_id: str, user_id: str, stop_own):
                 _tree_stops[child_id] = _tree_stops.get(child_id, 0) + 1
                 ids = await list_task_ids_by_item_id(redis, child_id)
                 if ids:
-                    _child_waiters.pop(child_id, None)  # a follow-up starts a new run instead of joining a dying one
+                    async with _follow_lock(child_id):  # a joining follow-up lands first (then dropped); none joins after
+                        _child_waiters.pop(child_id, None)
                     try:
                         if await _drop_waiting(child_id, user_id):
                             await _reload_pages([child_id], user_id)
