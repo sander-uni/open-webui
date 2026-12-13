@@ -328,17 +328,13 @@ async def stop_task(redis, task_id: str):
         await redis_cleanup_task(redis, task_id, item_id or None)
         return {'status': True, 'message': f'Task {task_id} stopped.'}
 
-    # fork (stop the whole tree): left in place for its own cleanup, so a second stop of it waits for its end too
-    task = tasks.get(task_id)
+    task = tasks.pop(task_id, None)
     if not task:
         return {'status': False, 'message': f'Task with ID {task_id} not found.'}
 
-    # fork (stop the whole tree): a task already stopping is not cancelled again (that would cut its cleanup short);
-    # a second stop only waits for its end
-    if not task.done() and not task.cancelling():
-        task.cancel()  # Request task cancellation
+    task.cancel()  # Request task cancellation
     try:
-        await asyncio.shield(task)  # Wait for the task to handle the cancellation
+        await task  # Wait for the task to handle the cancellation
     except asyncio.CancelledError:
         # Task successfully canceled
         return {'status': True, 'message': f'Task {task_id} successfully stopped.'}

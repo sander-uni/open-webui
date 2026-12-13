@@ -111,7 +111,7 @@ def world(monkeypatch):
     async def task_ids(_redis, chat_id):
         return list(w.tasks.get(chat_id, []))
 
-    async def insert(_request, _user, chat_id, parent_id, content, meta, _run):
+    async def insert(_request, _user, chat_id, parent_id, content, meta, _run, held=False):
         w.inserted.append((chat_id, content, meta))
         if chat_id == CHILD:
             w.pending.setdefault(w.current, []).append({'internal': True, **meta, 'status': 'pending'})
