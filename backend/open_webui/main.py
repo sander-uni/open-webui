@@ -2384,7 +2384,12 @@ async def stop_tasks_by_chat_id_endpoint(request: Request, chat_id: str, user=De
         )
         stopped = {'status': True, 'message': 'No tasks found.'}
         for task_id in task_ids:
-            stopped = await stop_task(request.app.state.redis, task_id)
+            try:
+                stopped = await stop_task(request.app.state.redis, task_id)
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # fork (stop the whole tree): one that fails to stop cleanly keeps no other running
+                log.exception('Failed to stop task %s', task_id)
         return stopped
 
     # fork (stop the whole tree): the chat's own tasks, then every sub-agent below it; their reports start no reply

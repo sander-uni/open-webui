@@ -57,10 +57,12 @@ def test_the_lead_first_then_every_sub_agent_then_nothing_left_marked(monkeypatc
     w = World(monkeypatch, {LEAD: ['lead_task'], A: ['deleg_a'], B: ['deleg_b'], GRAND: ['deleg_g']})
     result = asyncio.run(sa.stop_chat_tree(None, LEAD, 'u1', w.stop_own))
     assert result['message'] == 'stopped'
-    assert [o[1] for o in w.order] == ['lead_task', 'deleg_a', 'deleg_g', 'deleg_b']
-    assert w.order[0][2] == [LEAD]                                  # the lead is marked before its task stops
-    assert A in w.order[1][2] and GRAND in w.order[2][2]            # each chat marked before its tasks stop
-    assert set(w.held) == {LEAD, A, B, GRAND}                       # OLD (no task) needs no hold
+    names = [o[1] for o in w.order]
+    assert names[0] == 'lead_task' and w.order[0][2] == [LEAD]      # the lead marked, its task stopped first
+    assert set(names[1:]) == {'deleg_a', 'deleg_b', 'deleg_g'}
+    for o in w.order[1:]:                                           # the whole tree marked before any sub-agent stops
+        assert {LEAD, A, B, GRAND, OLD} <= set(o[2])
+    assert w.held[0] == LEAD and set(w.held) == {LEAD, A, B, GRAND}  # OLD (no task, no lock) needs no hold
     assert sa._stopping == {}                                       # nothing outlives the Stop
 
 
@@ -68,21 +70,48 @@ def test_one_failing_task_does_not_keep_the_others_running(monkeypatch):
     w = World(monkeypatch, {A: ['deleg_a'], B: ['deleg_b'], GRAND: ['deleg_g']})
     w.fail.add('deleg_a')
     asyncio.run(sa.stop_chat_tree(None, LEAD, 'u1', w.stop_own))
-    assert [o[1] for o in w.order] == ['deleg_a', 'deleg_g', 'deleg_b'] and sa._stopping == {}
+    assert sorted(o[1] for o in w.order) == ['deleg_a', 'deleg_b', 'deleg_g'] and sa._stopping == {}
 
 
-def test_a_reply_that_was_starting_is_stopped_at_the_end(monkeypatch):
+def test_a_failing_own_stop_still_stops_the_sub_agents(monkeypatch):
+    w = World(monkeypatch, {A: ['deleg_a']})
+
+    async def broken():
+        raise RuntimeError('teardown failed')
+    result = asyncio.run(sa.stop_chat_tree(None, LEAD, 'u1', broken))
+    assert result['status'] is False and [o[1] for o in w.order] == ['deleg_a'] and sa._stopping == {}
+
+
+def test_the_lead_is_swept_before_the_sub_agents_never_after(monkeypatch):
     w = World(monkeypatch, {A: ['deleg_a']})
     real = w.stop_own
     calls = []
 
     async def stop_own():
-        calls.append(1)
+        calls.append(len(w.order))
         if len(calls) == 2:                                         # a pending-message turn started meanwhile
             w.tasks[LEAD] = ['late_reply']
         return await real()
     asyncio.run(sa.stop_chat_tree(None, LEAD, 'u1', stop_own))
-    assert len(calls) == 2 and 'late_reply' in [o[1] for o in w.order]
+    names = [o[1] for o in w.order]
+    assert len(calls) == 2 and names.index('late_reply') < names.index('deleg_a')
+    w.tasks[LEAD] = ['owner_new_reply']                             # (the owner's next reply is not touched)
+    assert 'owner_new_reply' not in names
+
+
+def test_a_queued_sub_agent_takes_no_slot_while_its_chat_stops(monkeypatch):
+    import pytest
+
+    async def room(*a, **k):
+        return 4
+    monkeypatch.setattr(sa, 'get_subagent_room', room)
+    monkeypatch.setattr(sa, 'engine_key', lambda request, model_id: 'k')
+    sa._stopping.clear()
+    sa._begin_stopping(A)
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(sa._take_slot(None, 'deleg_x', 'm', None, A))
+    sa._end_stopping(A)
+    asyncio.run(sa._leave_background('deleg_x', A))
 
 
 def test_while_stopping_no_turn_starts_and_no_new_sub_agent(monkeypatch):

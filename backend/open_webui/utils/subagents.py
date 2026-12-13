@@ -114,26 +114,27 @@ async def _stop_tasks(redis, task_ids) -> int:
     return stopped
 
 
-async def _stop_children(redis, chat_id: str, user_id: str, visited: list, touched: set, depth: int) -> None:
-    """Every sub-agent below a chat, depth-first: each chat is marked before its tasks stop, so the reports its own
-    sub-agents send while they stop are kept too."""
-    try:
-        children = await Chats.get_children_by_parent_id(chat_id, user_id)
-    except Exception:
-        log.exception('Failed to list the sub-agents of chat %s', chat_id)
-        return
-    for child in children:
-        child_id = child[0]
-        if child_id in visited:
+async def _descendants(chat_id: str, user_id: str) -> list[tuple[str, str]]:
+    """(chat, its parent) for every sub-agent chat below a chat (5 levels at most), each marked stopping as it is
+    found: a queued one then takes no slot, a report sent to one is kept."""
+    found, todo, seen = [], [(chat_id, 0)], {chat_id}
+    while todo:
+        parent, depth = todo.pop(0)
+        try:
+            children = await Chats.get_children_by_parent_id(parent, user_id)
+        except Exception:
+            log.exception('Failed to list the sub-agents of chat %s', parent)
             continue
-        visited.append(child_id)
-        _begin_stopping(child_id)
-        task_ids = await list_task_ids_by_item_id(redis, child_id)
-        if task_ids:
-            touched.update((chat_id, child_id))  # its report lands in chat_id; its own may have waiting messages
-            await _stop_tasks(redis, task_ids)
-        if depth < 4:
-            await _stop_children(redis, child_id, user_id, visited, touched, depth + 1)
+        for child in children:
+            child_id = child[0]
+            if child_id in seen:
+                continue
+            seen.add(child_id)
+            _begin_stopping(child_id)
+            found.append((child_id, parent))
+            if depth < 4:
+                todo.append((child_id, depth + 1))
+    return found
 
 
 async def _hold_reports(chat_id: str, user_id: str) -> None:
@@ -157,28 +158,51 @@ async def _hold_reports(chat_id: str, user_id: str) -> None:
 
 
 async def stop_chat_tree(redis, chat_id: str, user_id: str, stop_own):
-    """fork: the owner's Stop of a chat (a lead's, or one sub-agent's): its own tasks first, so a running lead
-    dispatches nothing more, then every sub-agent below it (each runs as a task of its own chat, so stopping the chat
-    alone left them running). Their reports are kept as 'stopped' and start no reply. stop_own() stops the chat's own
-    tasks and returns the endpoint's result; it runs once more at the end for a reply that was already starting."""
-    visited, touched = [chat_id], {chat_id}
+    """fork: the owner's Stop of a chat (a lead's, or one sub-agent's). Its own tasks first, so a running lead
+    dispatches nothing more; then a pending-message turn that was already starting (under the chat's lock) and its
+    task; then every sub-agent below it (each runs as a task of its own chat, so stopping the chat alone left them
+    running), all marked first and stopped together. Reports are kept as 'stopped' and start no reply. The chat's own
+    tasks are not swept again at the end: a reply the owner starts meanwhile is the owner's. stop_own() stops the
+    chat's own tasks and returns the endpoint's result."""
+    visited = [chat_id]
     _begin_stopping(chat_id)
-    try:
-        result = await stop_own()
-        await _stop_children(redis, chat_id, user_id, visited, touched, 0)
-    finally:
+
+    async def own():
         try:
-            for held in touched:
-                try:
-                    await _hold_reports(held, user_id)
-                except Exception:
-                    log.exception('Failed to hold the reports of chat %s', held)
-            # (under each chat's lock above: a pending-message turn that was already starting has made its task by now)
-            await stop_own()
-        finally:
-            for stopped in visited:
-                _end_stopping(stopped)
+            return await stop_own()
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            log.exception('Failed to stop the tasks of chat %s', chat_id)
+            return {'status': False, 'message': 'Stopping failed.'}
+
+    try:
+        result = await own()
+        try:
+            await _hold_reports(chat_id, user_id)
+        except Exception:
+            log.exception('Failed to hold the reports of chat %s', chat_id)
+        await own()
+        tree = await _descendants(chat_id, user_id)
+        visited += [child for child, _ in tree]
+        had = {child: await list_task_ids_by_item_id(redis, child) for child, _ in tree}
+        await asyncio.gather(*(_stop_tasks(redis, ids) for ids in had.values() if ids))
+        # a sub-agent chat that had work, or whose lock is in use (a turn starting there): its waiting messages are
+        # kept and a task that began meanwhile is stopped
+        for child, parent in tree:
+            if had[child] or child in _parent_locks:
+                for held in dict.fromkeys((child, parent if parent != chat_id else child)):
+                    try:
+                        await _hold_reports(held, user_id)
+                    except Exception:
+                        log.exception('Failed to hold the reports of chat %s', held)
+                await _stop_tasks(redis, await list_task_ids_by_item_id(redis, child))
+    finally:
+        for stopped in visited:
+            _end_stopping(stopped)
     return result
+
+
 _follow_locks: weakref.WeakValueDictionary[str, asyncio.Lock] = weakref.WeakValueDictionary()
 
 
@@ -254,7 +278,9 @@ def _background_running(model_id: str) -> int:
     return sum(1 for value in _background_active.values() if value == model_id)
 
 
-async def _take_slot(request: Request, delegation_id: str, model_id: str, max_async: int | None) -> None:
+async def _take_slot(
+    request: Request, delegation_id: str, model_id: str, max_async: int | None, chat_id: str | None = None
+) -> None:
     """fork: queue this sub-agent and wait until it is the oldest of its engine's model and a slot is free, then hold
     the slot. Only the sub-agent's own task queues it, and its cleanup (_leave_background) always runs."""
     key = engine_key(request, model_id)
@@ -262,6 +288,8 @@ async def _take_slot(request: Request, delegation_id: str, model_id: str, max_as
         if (delegation_id, key) not in _background_queue:
             _background_queue.append((delegation_id, key))
     while True:
+        if chat_id and is_chat_stopping(chat_id):  # fork (stop the whole tree): stopped while it waited
+            raise asyncio.CancelledError()
         # fork (multi-chat slots): the owner's chats running or waiting on the engine hold slots first; sub-agents
         # take what is left (the model manager is the final gate and puts chats first all the same)
         room = await get_subagent_room(request, model_id, max_async)
@@ -1216,7 +1244,7 @@ async def continue_subagent(
                     )
                 except Exception:
                     pass
-            await _take_slot(request, continuation_id, model_id, max_async)
+            await _take_slot(request, continuation_id, model_id, max_async, child_id)
             async with _background_lock:
                 _queued_chat_ids.discard(child_id)
             started_at = time.time()
@@ -1705,7 +1733,7 @@ async def delegate(
                     )
                 except Exception:
                     pass
-            await _take_slot(request, delegation_id, model_id, max_async)
+            await _take_slot(request, delegation_id, model_id, max_async, chat_id)
             async with _background_lock:
                 _queued_chat_ids.discard(chat_id)
             started, started_at = True, time.time()
