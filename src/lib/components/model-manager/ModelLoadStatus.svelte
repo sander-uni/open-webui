@@ -51,10 +51,11 @@
 	$: parked =
 		inline && messageId && !offlineId && !slotWait
 			? (state?.waits ?? []).find(
-					(e) => e?.message === messageId && e?.kind !== 'task' && (e?.why === 'switch' || e?.why === 'media')
+					(e) => e?.message === messageId && e?.kind !== 'task' && (e?.why === 'parked' || e?.why === 'media')
 				)
 			: null;
-	$: onGpu = (state?.phase === 'loading' ? state?.target : state?.model) || state?.switch_to || '';
+	$: onGpu =
+		(state?.phase === 'loading' ? state?.target : state?.model) || state?.switch_to || state?.pin_away || '';
 	$: parkedText = !parked
 		? ''
 		: parked.why === 'media'

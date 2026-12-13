@@ -206,7 +206,7 @@ async def get_subagent_models(request: Request, user: UserModel, model: dict) ->
     """The models delegate_task offers besides the lead's own. fork (mixed sub-agents): a cloud (codex/*) lead gets
     the local models marked for cloud leads (narrowed by meta.subagents.model_ids when set) and never its own model; a
     local lead only presets of its own engine's model (never another local model, never a cloud one)."""
-    from open_webui.utils.subagent_mixed import base_id, is_cloud_lead_id, is_cloud_safe, manager_state
+    from open_webui.utils.subagent_mixed import ablated_in_db, base_id, is_cloud_lead_id, is_cloud_safe, manager_state
 
     subagents = (model.get('info', {}).get('meta') or {}).get('subagents') or {}
     model_ids = subagents.get('model_ids') or []
@@ -219,7 +219,9 @@ async def get_subagent_models(request: Request, user: UserModel, model: dict) ->
         candidates = [
             candidate
             for candidate_id, candidate in models.items()
-            if is_cloud_safe(models, candidate, managed) and (not model_ids or candidate_id in model_ids)
+            if is_cloud_safe(models, candidate, managed)
+            and (not model_ids or candidate_id in model_ids)
+            and not await ablated_in_db(models, candidate_id)  # r1: the model list has no params
         ]
     else:
         if not model_ids:
@@ -984,6 +986,44 @@ def _int_limit(value) -> int | None:
     return max(1, value) if value is not None else None
 
 
+async def mixed_policy_for_continue(
+    request: Request, user: UserModel, metadata: dict, lead_run: dict, run: dict, child_meta: dict
+) -> str | None:
+    """fork (mixed sub-agents): None when this sub-agent may be continued by this lead now, else the reason."""
+    from open_webui.utils.subagent_mixed import (
+        base_id,
+        check_local_model,
+        is_ablated,
+        is_cloud_lead_id,
+    )
+
+    models = request.app.state.MODELS
+    model_id = run.get('model_id') or ''
+    lead_id = lead_run.get('model_id') or ''
+    if is_cloud_lead_id(models, model_id):
+        return 'Error: sub-agents never run on cloud models; start a new sub-agent on a local model instead.'
+    if is_cloud_lead_id(models, lead_id):
+        if child_meta.get('cloud_lead') is not True:
+            return (
+                'Error: this sub-agent was started by a local lead (without the rules for a cloud lead), so a cloud '
+                'lead cannot continue it. Start a new sub-agent instead.'
+            )
+        offered = [m['id'] for m in await get_subagent_models(request, user, metadata.get('model') or {})]
+        if model_id not in offered:
+            return (
+                f'Error: {model_id} is no longer available to cloud leads. '
+                f'Available models: {", ".join(offered) or "none"}. Start a new sub-agent on one of them.'
+            )
+        if is_ablated(None, (run.get('chat_context') or {}).get('params')):
+            return 'Error: this sub-agent chat is set to an ablated model; a cloud lead cannot continue it.'
+    elif base_id(models, model_id) != base_id(models, lead_id):
+        return (
+            f'Error: this sub-agent runs on {model_id}, another model than this chat\'s ({lead_id}); a sub-agent '
+            'never switches the local model. Start a new sub-agent instead.'
+        )
+    return await check_local_model(request, model_id)
+
+
 async def continue_subagent(
     subagent_id: str,
     task: str,
@@ -1020,14 +1060,12 @@ async def continue_subagent(
     except Exception as exc:
         return f'Error: the sub-agent cannot be continued: {getattr(exc, "detail", exc)}'
     model_id = run['model_id']
-    from open_webui.utils.subagent_mixed import check_local_model, is_cloud_lead_id
-
-    if is_cloud_lead_id(request.app.state.MODELS, model_id):
-        return 'Error: sub-agents never run on cloud models; start a new sub-agent on a local model instead.'
-    refused = await check_local_model(request, model_id)  # fork (mixed sub-agents): never switches the local model
+    lead_run = await _lead_run(request, metadata, user.id, parent_chat_id, True)
+    # fork (mixed sub-agents, r1 Sol #2 / Gemini #3): the same rules as a new sub-agent, checked against the lead as it
+    # is NOW (the chat's model may have changed since), before any path that runs or joins the sub-agent
+    refused = await mixed_policy_for_continue(request, user, metadata, lead_run, run, meta)
     if refused:
         return refused
-    lead_run = await _lead_run(request, metadata, user.id, parent_chat_id, True)
     # The tools, skills, filters, features and variables a new sub-agent of the lead gets now (its own replies do not
     # keep them); the chat keeps its system prompt, model and machine. Its type still limits the tools on every turn.
     for key in ('tool_ids', 'skill_ids', 'filter_ids', 'features', 'variables'):
@@ -1425,6 +1463,7 @@ async def delegate(
                 'delegation_id': delegation_id,
                 'mode': mode,
                 'agent': agent_type.name,  # fork: its type's tools and step limit on every turn
+                'cloud_lead': cloud_lead,  # fork (mixed sub-agents): started for a cloud lead, with its rule
                 'agent_source': 'built-in' if agent_type.source == 'built-in' else 'file',
             },
         )

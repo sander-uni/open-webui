@@ -113,6 +113,8 @@ class ModelVoice(BaseModel):
 
 class ModelSubagents(BaseModel):
     model_ids: list[str] = Field(default_factory=list)
+    # fork (mixed sub-agents): this local model may work as a sub-agent for cloud (ChatGPT) leads
+    cloud_safe: bool | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class ModelAvatarAnimation(BaseModel):

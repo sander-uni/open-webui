@@ -91,9 +91,16 @@ def offered(monkeypatch, lead, mm_state=None):
     async def filtered(candidates, user):
         return candidates
 
+    async def ablated(models, model_id):
+        return model_id in DB_ABLATED
+
     monkeypatch.setattr(mx, 'manager_state', fake_state)
+    monkeypatch.setattr(mx, 'ablated_in_db', ablated)
     monkeypatch.setattr(sa, 'get_filtered_models', filtered)
     return [m['id'] for m in asyncio.run(sa.get_subagent_models(request(), None, lead))]
+
+
+DB_ABLATED: set = set()
 
 
 def test_cloud_lead_gets_the_marked_local_models_only(monkeypatch):
@@ -138,3 +145,75 @@ def test_report_tells_the_lead_how_to_go_on_after_a_replaced_model():
     assert 'continue it with delegate_task(subagent_id="chat-9"' in text
     plain = sa._report_text('deleg_1', 't', 'task', '', 'chat-9', {'status': 'error', 'error': 'boom'}, '1m')
     assert 'subagent_id' not in plain
+
+
+def test_ablate_is_read_from_the_database_params(monkeypatch):
+    # r1 Gemini #2 / Sol #1: the model list carries no params, so a marked preset with ablate must still be refused
+    DB_ABLATED.add('qwen4-35b')
+    try:
+        assert offered(monkeypatch, MODELS['codex/gpt-6.2-sol']) == ['deepseek-v4.1-flash-basalt']
+    finally:
+        DB_ABLATED.clear()
+    assert mx.params_ablate({'custom_params': {'ablate': True}})
+    assert mx.params_ablate({'custom_params': {'ablate': 'true'}})
+    assert mx.params_ablate({'custom_params': '{"ablate": true}'})
+    assert mx.params_ablate({'model_controls': {'mode': {'options': {'a': {'params': {}}, 'b': {'params': {'ablate': True}}}}}})
+    assert not mx.params_ablate({'custom_params': {'chat_template_kwargs': {'preserve_reasoning': True}}})
+    assert not mx.params_ablate({'custom_params': {'ablate': False}}) and not mx.params_ablate(None)
+
+
+def test_cloud_safe_survives_the_model_schema():
+    # r1 Gemini #1: the meta model must keep the flag on save and load
+    from open_webui.models.models import ModelMeta
+
+    meta = ModelMeta.model_validate({'subagents': {'cloud_safe': True}})
+    assert meta.model_dump()['subagents'] == {'model_ids': [], 'cloud_safe': True}
+    assert 'cloud_safe' not in ModelMeta.model_validate({'subagents': {'model_ids': ['x']}}).model_dump()['subagents']
+
+
+def test_swap_policy():
+    assert mx.swap_policy('task', None, False) == 'never'
+    assert mx.swap_policy('subagent', None, True) == 'never'  # a sub-agent's own run
+    assert mx.swap_policy('subagent', 'wait', False) == 'never'  # a sub-agent's follow-up turn
+    assert mx.swap_policy(None, 'wait', False) == 'wait'  # a lead answering reports, a timer
+    assert mx.swap_policy('subagent', None, False) is None  # r1 Sol #4: the owner typed in a sub-agent thread
+    assert mx.swap_policy(None, None, False) is None  # the owner's own chat
+
+
+def test_pin_away_and_unloading_states():
+    away = state(phase='ready', model='comfyui', pin_away='deepseek-v4.1-flash-basalt')
+    assert mx.other_text_model(away, 'qwen4-35b-a3b-basalt')[0] == 'deepseek-v4.1-flash-basalt'
+    assert mx.other_text_model(away, 'deepseek-v4.1-flash-basalt') == (None, '')
+    unloading = state(phase='unloading', target='qwen4-35b-a3b-basalt')
+    assert mx.pick_loaded(MODELS, ['qwen4-35b'], unloading) is None
+
+
+def continue_policy(monkeypatch, lead_id, model_id, child_meta, chat_params=None, mm_state=None):
+    async def fake_state(fresh=False):
+        return mm_state or state()
+
+    async def filtered(candidates, user):
+        return candidates
+
+    async def ablated(models, mid):
+        return False
+
+    monkeypatch.setattr(mx, 'manager_state', fake_state)
+    monkeypatch.setattr(mx, 'ablated_in_db', ablated)
+    monkeypatch.setattr(sa, 'get_filtered_models', filtered)
+    run = {'model_id': model_id, 'chat_context': {'params': chat_params or {}}}
+    return asyncio.run(
+        sa.mixed_policy_for_continue(request(), None, {'model': MODELS[lead_id]}, {'model_id': lead_id}, run, child_meta)
+    )
+
+
+def test_continue_rechecks_the_rules_against_the_lead_now(monkeypatch):
+    sol = 'codex/gpt-6.2-sol'
+    assert continue_policy(monkeypatch, sol, 'qwen4-35b', {'cloud_lead': True}) is None
+    assert 'started by a local lead' in continue_policy(monkeypatch, sol, 'qwen4-35b', {})
+    assert 'no longer available' in continue_policy(monkeypatch, sol, 'flash-abl', {'cloud_lead': True})
+    assert 'ablated' in continue_policy(monkeypatch, sol, 'qwen4-35b', {'cloud_lead': True}, {'custom_params': {'ablate': True}})
+    assert 'never run on cloud' in continue_policy(monkeypatch, 'qwen4-35b', 'codex/gpt-6.2-sol', {})
+    # a local lead whose chat moved to another model cannot continue the old model's sub-agent
+    assert 'another model' in continue_policy(monkeypatch, 'deepseek-v4.1-flash-basalt', 'qwen4-35b', {})
+    assert continue_policy(monkeypatch, 'qwen4-35b', 'qwen4-35b-a3b-basalt', {}) is None

@@ -425,6 +425,8 @@ async def execute_due_timer(app, timer_id: str, claim_id: str | None = None) -> 
         request.state.token = None
         request.state.enable_api_keys = False
         request.state.chat_context = chat_context
+        # fork (mixed sub-agents, r1 Sol #3 / Gemini #5): nobody typed this turn: it never switches the local model
+        request.state.model_swap = 'wait'
         try:
             await app.state.CHAT_COMPLETION_HANDLER(request, form_data, user=user)
         except Exception as exc:

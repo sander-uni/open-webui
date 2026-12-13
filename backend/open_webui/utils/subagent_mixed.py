@@ -8,6 +8,7 @@ manager refuses it: X-Model-Swap); nothing explicit goes to the cloud lead (text
 
 from __future__ import annotations
 
+import json
 import os
 import time
 
@@ -31,6 +32,20 @@ SUBAGENT_UNDER_CLOUD_RULE = (
     'Your final reply goes to a cloud model (ChatGPT). Never include explicit sexual material in it, even when a file '
     'you read contains some; describe such content in neutral words or leave it out, and say that you did.'
 )
+
+
+def swap_policy(kind: str | None, automatic: str | None, internal: bool) -> str | None:
+    """X-Model-Swap for a model request. kind: X-Slot-Kind (subagent, task or None); automatic: request.state.model_swap
+    ('wait' on a turn nobody typed); internal: a sub-agent's own run. Background tasks and sub-agents' automatic turns:
+    'never' (refused); the owner's chats' automatic turns (reports, messages, timers): 'wait'; anything the owner typed,
+    also inside a sub-agent's thread or held while a reply ran (r1 Sol #4): None, so it may switch as always."""
+    if kind == 'task':
+        return 'never'
+    if automatic in ('wait', 'never'):
+        return 'never' if kind == 'subagent' else automatic
+    if kind == 'subagent' and internal:
+        return 'never'
+    return None
 
 
 def _info(model: dict | None) -> dict:
@@ -57,6 +72,54 @@ def is_ablated(model: dict | None, params: dict | None = None) -> bool:
     return False
 
 
+def _truthy(value) -> bool:
+    if isinstance(value, str):
+        return value.strip().lower() in ('true', '1', 'yes', 'on')
+    return bool(value)
+
+
+def params_ablate(params: dict | None) -> bool:
+    """Full (database) params: `ablate` directly, in custom_params (a dict or JSON text, as the payload code accepts),
+    or in ANY option of a model control (a chat can pick it). Fail closed on anything unreadable."""
+    if not isinstance(params, dict):
+        return False
+    if _truthy(params.get('ablate')):
+        return True
+    custom = params.get('custom_params')
+    if isinstance(custom, str):
+        try:
+            custom = json.loads(custom)
+        except ValueError:
+            return 'ablate' in custom
+    if isinstance(custom, dict):
+        value = custom.get('ablate')
+        if isinstance(value, str):
+            try:
+                value = json.loads(value)
+            except ValueError:
+                pass
+        if _truthy(value):
+            return True
+    for control in (params.get('model_controls') or {}).values():
+        for option in ((control or {}).get('options') or {}).values():
+            if params_ablate((option or {}).get('params')):
+                return True
+    return False
+
+
+async def ablated_in_db(models: dict, model_id: str) -> bool:
+    """r1 Gemini #2 / Sol #1: Open WebUI's model list strips params (public_model_params), so `ablate` is read from the
+    database: the model's own entry and its base model's. An error counts as ablated (fail closed)."""
+    from open_webui.models.models import Models
+
+    ids = list(dict.fromkeys([model_id, base_id(models, model_id)]))
+    try:
+        rows = await Models.get_models_by_ids(ids)
+    except Exception:
+        return True
+    return any(params_ablate(row.params.model_dump() if row.params else {}) for row in rows)
+
+
 def is_cloud_safe(models: dict, model: dict | None, managed: set[str] | None = None) -> bool:
     """A local model the owner marked as one that may work for cloud leads, not ablated. `managed`: the local model
     manager's model ids (a preset counts by its base); None = not checked."""
@@ -81,6 +144,7 @@ def other_text_model(state: dict | None, wanted_base: str) -> tuple[str | None, 
         ('model', 'loaded', phase == 'ready'),
         ('target', 'loading', phase == 'loading'),  # while unloading, `target` is the model going away
         ('switch_to', 'the next model to load', True),
+        ('pin_away', 'pinned (away for a media job)', True),  # r1 Gemini #7: comes back after the job
     ):
         value = state.get(key)
         if when and isinstance(value, str) and value and value != COMFYUI_ID and value != wanted_base:
@@ -119,7 +183,9 @@ def pick_loaded(models: dict, choices: list[str], state: dict | None) -> str | N
     """The offered model that runs on the loaded (or loading) local model, if any."""
     if not isinstance(state, dict):
         return None
-    loaded = state.get('model') if state.get('phase') == 'ready' else state.get('target')
+    phase = state.get('phase')
+    # r1 Gemini #8: while unloading, `target` is the model going away
+    loaded = state.get('model') if phase == 'ready' else state.get('target') if phase == 'loading' else None
     if not loaded or loaded == COMFYUI_ID:
         return None
     exact = [c for c in choices if c == loaded]
