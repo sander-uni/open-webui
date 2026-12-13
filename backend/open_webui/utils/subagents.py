@@ -691,14 +691,14 @@ async def process_pending_internal_messages(
         await source_request.app.state.CHAT_COMPLETION_HANDLER(request, form_data, user=user)
 
 
-async def _drop_waiting(chat_id: str, user_id: str) -> None:
+async def _drop_waiting(chat_id: str, user_id: str) -> bool:
     """fork (stop the whole tree): the sub-agent reports and messages still waiting in a chat (not yet answered) are
     removed, so nothing answers them after the Stop: not the stopped reply's end, not a sub-agent's queued follow-up.
-    The owner's own queued messages and timers stay."""
+    The owner's own queued messages and timers stay. True when something was removed (open pages then reload it)."""
     async with _parent_locks.setdefault(chat_id, asyncio.Lock()):
         async with Chats._chat_transaction(chat_id) as (session, chat):
             if not chat or chat.user_id != user_id:
-                return
+                return False
             messages = await ChatMessages.get_messages_map_by_chat_id(chat_id, db=session) or {}
             waiting = [
                 message_id
@@ -717,6 +717,34 @@ async def _drop_waiting(chat_id: str, user_id: str) -> None:
                         parent['childrenIds'] = [c for c in parent.get('childrenIds', []) if c not in waiting]
                         await ChatMessages.upsert_message(parent_id, chat_id, user_id, parent, db=session)
                 await ChatMessages.delete_message_ids_by_chat_id(chat_id, set(waiting), db=session)
+                current = chat.current_message_id
+                while current in waiting:  # (the chat's current message was one of them: its nearest survivor)
+                    current = messages[current].get('parentId')
+                if current != chat.current_message_id:
+                    chat.current_message_id = current
+            return bool(waiting)
+
+
+async def _reload_pages(chat_ids, user_id: str) -> None:
+    """Open pages of these chats load them again: a page still holding a dropped message would save it back."""
+    try:
+        from open_webui.socket.main import sio
+
+        for chat_id in chat_ids:
+            await sio.emit('events', {'chat_id': chat_id, 'data': {'type': 'chat:reload'}}, room=f'user:{user_id}')
+    except Exception:
+        log.exception('Failed to tell open pages to reload')
+
+
+async def _tasks_left(redis, chat_ids, timeout: float = 30.0) -> None:
+    """Wait (bounded) until these chats run no task: a sub-agent stopped a moment earlier by its own Stop may still be
+    ending, and its report must meet this Stop's mark."""
+    loop = asyncio.get_running_loop()
+    end = loop.time() + timeout
+    while loop.time() < end:
+        if not any([await list_task_ids_by_item_id(redis, chat_id) for chat_id in chat_ids]):
+            return
+        await asyncio.sleep(0.1)
 
 
 async def stop_tree(redis, chat_id: str, user_id: str, stop_own):
@@ -729,7 +757,7 @@ async def stop_tree(redis, chat_id: str, user_id: str, stop_own):
     marked = [chat_id]
     _tree_stops[chat_id] = _tree_stops.get(chat_id, 0) + 1
     try:
-        await _drop_waiting(chat_id, user_id)
+        dropped = [chat_id] if await _drop_waiting(chat_id, user_id) else []
         result = await stop_own()
         task_ids, todo, seen = [], [(chat_id, 0)], {chat_id}
         while todo:
@@ -744,13 +772,14 @@ async def stop_tree(redis, chat_id: str, user_id: str, stop_own):
                 if child_id in seen:
                     continue
                 seen.add(child_id)
+                marked.append(child_id)  # every sub-agent chat below: a report sent to one is dropped too
+                _tree_stops[child_id] = _tree_stops.get(child_id, 0) + 1
                 ids = await list_task_ids_by_item_id(redis, child_id)
                 if ids:
                     _child_waiters.pop(child_id, None)  # a follow-up starts a new run instead of joining a dying one
-                    marked.append(child_id)
-                    _tree_stops[child_id] = _tree_stops.get(child_id, 0) + 1  # (its grandchildren's reports too)
                     try:
-                        await _drop_waiting(child_id, user_id)
+                        if await _drop_waiting(child_id, user_id):
+                            dropped.append(child_id)
                     except Exception:
                         log.exception('Failed to drop the waiting messages of chat %s', child_id)
                     task_ids += ids
@@ -766,6 +795,8 @@ async def stop_tree(redis, chat_id: str, user_id: str, stop_own):
                 log.exception('Failed to stop sub-agent task %s', task_id)
 
         await asyncio.gather(*(stop(task_id) for task_id in dict.fromkeys(task_ids)))
+        await _tasks_left(redis, marked[1:])
+        await _reload_pages(dropped, user_id)
         return result
     finally:
         for stopped in marked:
@@ -781,6 +812,8 @@ async def insert_internal_message(
 ) -> str | None:
     """Add a message the user did not write after the chat's latest reply, and answer it once the chat is idle.
     fork: returns the reply it was added under."""
+    if chat_id in _tree_stops and (meta or {}).get('type') in ('subagent', 'message'):
+        return None  # fork (stop the whole tree): the owner is stopping this chat's work; nothing reaches it meanwhile
     message = {
         'id': str(uuid4()),
         'parentId': parent_id,

@@ -28,17 +28,25 @@ def tree_world(monkeypatch, tasks, fail=()):
         log.append(('marks', task_id, set(sa._tree_stops)))
         await asyncio.sleep(0.05)                       # (cancelling takes a moment: they run together)
         log.append(('stop', task_id))
+        for ids in tasks.values():                      # (its cleanup takes it off its chat)
+            if task_id in ids:
+                ids.remove(task_id)
         if task_id in fail:
             raise RuntimeError('teardown failed')
         return {'status': True}
 
     async def drop(chat_id, user_id):
         log.append(('drop', chat_id))
+        return chat_id != B                             # (B had nothing waiting)
+
+    async def reload(chat_ids, user_id):
+        log.append(('reload', sorted(chat_ids)))
 
     monkeypatch.setattr(sa.Chats, 'get_children_by_parent_id', children)
     monkeypatch.setattr(sa, 'list_task_ids_by_item_id', task_ids)
     monkeypatch.setattr(T, 'stop_task', stop)
     monkeypatch.setattr(sa, '_drop_waiting', drop)
+    monkeypatch.setattr(sa, '_reload_pages', reload)
     sa._tree_stops.clear()
     return log
 
@@ -67,7 +75,8 @@ def test_stop_button_drops_waiting_stops_own_then_every_sub_agent_together(monke
     first_stop = next(i for i, e in enumerate(log) if e[0] == 'marks')
     assert all(e[0] != 'drop' for e in log[first_stop:])            # every drop before any cancel
     marks = next(e[2] for e in log if e[0] == 'marks')
-    assert {LEAD, A, B, GRAND} <= marks                             # reports during the stop are dropped
+    assert {LEAD, A, B, GRAND, OLD} <= marks                        # every chat below: reports meanwhile dropped
+    assert log[-1] == ('reload', sorted([LEAD, A, GRAND]))                  # pages that held a dropped message reload
     assert A not in sa._child_waiters and B not in sa._child_waiters   # no follow-up joins a dying run
     assert took < 0.15 and sa._tree_stops == {}                     # together; nothing outlives the Stop
 
@@ -82,9 +91,11 @@ def test_one_failing_stop_keeps_no_other_running(monkeypatch):
 
 
 def fake_store(monkeypatch, msgs, deleted, saved):
+    chat = SimpleNamespace(user_id='u1', current_message_id='pend')
+
     @contextlib.asynccontextmanager
     async def tx(chat_id):
-        yield None, SimpleNamespace(user_id='u1')
+        yield None, chat
 
     async def get_map(chat_id, db=None):
         return msgs
@@ -99,6 +110,7 @@ def fake_store(monkeypatch, msgs, deleted, saved):
     monkeypatch.setattr(sa.ChatMessages, 'get_messages_map_by_chat_id', get_map)
     monkeypatch.setattr(sa.ChatMessages, 'delete_message_ids_by_chat_id', delete)
     monkeypatch.setattr(sa.ChatMessages, 'upsert_message', upsert)
+    return chat
 
 
 def test_drop_removes_only_waiting_internal_reports(monkeypatch):
@@ -113,8 +125,43 @@ def test_drop_removes_only_waiting_internal_reports(monkeypatch):
         'owner': {'role': 'user', 'parentId': 'r1', 'childrenIds': [], 'meta': {'status': 'pending'}},   # Send now
     }
     deleted, saved = set(), {}
-    fake_store(monkeypatch, msgs, deleted, saved)
-    asyncio.run(sa._drop_waiting(LEAD, 'u1'))
+    chat = fake_store(monkeypatch, msgs, deleted, saved)
+    assert asyncio.run(sa._drop_waiting(LEAD, 'u1')) is True
     assert deleted == {'rep', 'pend'}
     assert saved == {'r1': ['timer', 'owner', 'answered']}          # the parent no longer lists them
+    assert chat.current_message_id == 'r1'                          # it pointed at a dropped one: its parent now
+
+
+def test_nothing_reaches_a_chat_while_its_tree_stops(monkeypatch):
+    sa._tree_stops.clear()
+    sa._tree_stops[LEAD] = 1
+    req = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(redis=None)))
+    user = SimpleNamespace(id='u1')
+    for kind in ('subagent', 'message'):
+        assert asyncio.run(sa.insert_internal_message(req, user, LEAD, 'r1', 'x', {'type': kind}, {})) is None
+    sa._tree_stops.clear()
+
+
+def test_the_stop_waits_for_a_sub_agent_still_ending(monkeypatch):
+    tasks = {A: ['deleg_a']}
+    log = tree_world(monkeypatch, tasks)
+
+    async def not_found(redis, task_id):                            # (its own Stop took it a moment ago)
+        log.append(('stop', task_id))
+        return {'status': False}
+    monkeypatch.setattr(T, 'stop_task', not_found)
+
+    async def run():
+        async def ends_later():
+            await asyncio.sleep(0.3)
+            log.append(('marks-at-end', set(sa._tree_stops)))
+            tasks[A].clear()
+        later = asyncio.create_task(ends_later())
+
+        async def stop_own():
+            return {'status': True}
+        await sa.stop_tree(None, LEAD, 'u1', stop_own)
+        await later
+    asyncio.run(run())
+    assert LEAD in next(e[1] for e in log if e[0] == 'marks-at-end')   # its report still meets the mark
 
