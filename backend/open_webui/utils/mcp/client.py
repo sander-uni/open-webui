@@ -77,7 +77,11 @@ async def check_reachable(url: str) -> None:
     if parts.scheme in urllib.request.getproxies() and not urllib.request.proxy_bypass(host):
         return
     try:
-        _, writer = await asyncio.wait_for(asyncio.open_connection(host, port), MCP_CONNECT_PROBE_TIMEOUT)
+        # Happy Eyeballs: a hostname whose first address drops packets still gets its other addresses tried.
+        _, writer = await asyncio.wait_for(
+            asyncio.open_connection(host, port, happy_eyeballs_delay=min(0.25, MCP_CONNECT_PROBE_TIMEOUT / 4)),
+            MCP_CONNECT_PROBE_TIMEOUT,
+        )
     except (OSError, asyncio.TimeoutError) as e:
         raise MCPServerUnreachable(
             f'no TCP connection to {host}:{port} ({type(e).__name__}; probe timeout {MCP_CONNECT_PROBE_TIMEOUT:g} s)'

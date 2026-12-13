@@ -41,7 +41,7 @@ from open_webui.utils.access_control import (
 )
 from open_webui.utils.auth import get_admin_user, get_verified_user
 from open_webui.utils.mcp.apps import app_csp, ui_resource_uri, verify_app_binding
-from open_webui.utils.mcp.client import tool_visible_to
+from open_webui.utils.mcp.client import MCPServerUnreachable, tool_visible_to
 from open_webui.utils.misc import is_string_allowed
 from open_webui.utils.oauth import get_system_oauth_token
 from open_webui.utils.plugin import (
@@ -281,6 +281,10 @@ async def get_tool_specs(request: Request, id: str, user=Depends(get_verified_us
         raise
     except TimeoutError:
         raise HTTPException(status_code=504, detail='Tool discovery timed out')
+    except MCPServerUnreachable as e:
+        # Fork: the server is off or unreachable: one line, no traceback.
+        log.warning('Tool server %s is unavailable: %s', id, e)
+        raise HTTPException(status_code=502, detail='Tool server is unavailable')
     except Exception:
         log.exception('Failed to discover tool specs')
         raise HTTPException(status_code=502, detail='Unable to load tools')

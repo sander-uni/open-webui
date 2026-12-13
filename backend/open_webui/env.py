@@ -2,6 +2,7 @@ import datetime as dt
 import importlib.metadata
 import json
 import logging
+import math
 import os
 import pkgutil
 import re
@@ -718,6 +719,8 @@ except (ValueError, TypeError):
 try:
     MCP_CONNECT_PROBE_TIMEOUT = float(os.getenv('MCP_CONNECT_PROBE_TIMEOUT', '1'))
 except (ValueError, TypeError):
+    MCP_CONNECT_PROBE_TIMEOUT = 1.0
+if not math.isfinite(MCP_CONNECT_PROBE_TIMEOUT):
     MCP_CONNECT_PROBE_TIMEOUT = 1.0
 
 
