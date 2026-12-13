@@ -167,3 +167,20 @@ def test_a_sub_agents_own_stop_leaves_the_join_list(monkeypatch):
     asyncio.run(sa.stop_tree(None, A, 'u1', stop_own))
     assert A not in sa._child_waiters
 
+
+def test_a_reply_started_during_the_walk_is_stopped_too(monkeypatch):
+    tasks = {A: ['deleg_a']}
+    log = tree_world(monkeypatch, tasks)
+    real_drop = sa._drop_waiting
+
+    async def drop(chat_id, user_id):
+        if chat_id == A:
+            tasks[A].append('reply_a')                              # a follow-up turn started under A's lock
+        return await real_drop(chat_id, user_id)
+    monkeypatch.setattr(sa, '_drop_waiting', drop)
+
+    async def stop_own():
+        return {'status': True}
+    asyncio.run(sa.stop_tree(None, LEAD, 'u1', stop_own))
+    assert sorted(e[1] for e in log if e[0] == 'stop') == ['deleg_a', 'reply_a']
+

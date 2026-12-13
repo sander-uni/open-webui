@@ -807,6 +807,8 @@ async def stop_tree(redis, chat_id: str, user_id: str, stop_own):
             except Exception:  # one that fails to stop cleanly keeps no other running
                 log.exception('Failed to stop sub-agent task %s', task_id)
 
+        # a fresh list just before the cancel: a reply a sub-agent started during the walk (under its chat lock) too
+        task_ids += [(child, task_id) for child in marked[1:] for task_id in await list_task_ids_by_item_id(redis, child)]
         await asyncio.gather(*(stop(child_id, task_id) for child_id, task_id in dict.fromkeys(task_ids)))
         await _wait_ending(redis, ending)
         return result
