@@ -217,3 +217,32 @@ def test_continue_rechecks_the_rules_against_the_lead_now(monkeypatch):
     # a local lead whose chat moved to another model cannot continue the old model's sub-agent
     assert 'another model' in continue_policy(monkeypatch, 'deepseek-v4.1-flash-basalt', 'qwen4-35b', {})
     assert continue_policy(monkeypatch, 'qwen4-35b', 'qwen4-35b-a3b-basalt', {}) is None
+
+
+def test_r2_ablate_reading_and_fail_closed(monkeypatch):
+    # Sol #3 / Gemini #3: chat params read like the payload code
+    assert not mx.is_ablated(None, {'custom_params': {'ablate': 'false'}})
+    assert mx.is_ablated(None, {'custom_params': '{"ablate": true}'})
+    # Gemini #2: get_models_by_ids gives [] on a database error -> ablated; Sol #2: global defaults count
+    from open_webui.models import models as models_module
+    from open_webui.models import config as config_module
+
+    rows, defaults = [], {}
+
+    async def by_ids(ids):
+        return rows
+
+    async def config_get(key, default=None):
+        return defaults
+
+    monkeypatch.setattr(models_module.Models, 'get_models_by_ids', by_ids)
+    monkeypatch.setattr(config_module.Config, 'get', config_get)
+    assert asyncio.run(mx.ablated_in_db(MODELS, 'qwen4-35b')) is True  # no row
+    rows.append(SimpleNamespace(id='qwen4-35b', params=None))
+    assert asyncio.run(mx.ablated_in_db(MODELS, 'qwen4-35b')) is False
+    defaults['custom_params'] = {'ablate': True}
+    assert asyncio.run(mx.ablated_in_db(MODELS, 'qwen4-35b')) is True
+
+
+def test_r2_internal_runs_never_switch_even_without_a_kind():
+    assert mx.swap_policy(None, None, True) == 'never'  # Gemini #4: the chat-type lookup failed

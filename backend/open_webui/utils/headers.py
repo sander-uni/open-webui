@@ -206,20 +206,21 @@ async def get_headers_and_cookies(
         # fork (multi-chat slots): the model manager's slot queue shows which reply waits, and who asks
         if metadata and metadata.get('message_id'):
             headers[FORWARD_SESSION_INFO_HEADER_MESSAGE_ID] = metadata.get('message_id')
+        kind = None
         if metadata:
             from open_webui.utils.slot_kind import SLOT_KIND_HEADER, request_slot_kind
 
             kind = await request_slot_kind(metadata)
             if kind:
                 headers[SLOT_KIND_HEADER] = kind
-            # fork (mixed sub-agents): only the owner switches the local model.
-            from open_webui.utils.subagent_mixed import SWAP_HEADER, swap_policy
+        # fork (mixed sub-agents): only the owner switches the local model (also without metadata: r2 Gemini #4)
+        from open_webui.utils.subagent_mixed import SWAP_HEADER, swap_policy
 
-            swap = swap_policy(
-                kind, getattr(request.state, 'model_swap', None), getattr(request.state, 'internal', False) is True
-            )
-            if swap:
-                headers[SWAP_HEADER] = swap
+        swap = swap_policy(
+            kind, getattr(request.state, 'model_swap', None), getattr(request.state, 'internal', False) is True
+        )
+        if swap:
+            headers[SWAP_HEADER] = swap
 
     token = None
     auth_type = config.get('auth_type')

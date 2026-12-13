@@ -39,12 +39,10 @@ def swap_policy(kind: str | None, automatic: str | None, internal: bool) -> str 
     ('wait' on a turn nobody typed); internal: a sub-agent's own run. Background tasks and sub-agents' automatic turns:
     'never' (refused); the owner's chats' automatic turns (reports, messages, timers): 'wait'; anything the owner typed,
     also inside a sub-agent's thread or held while a reply ran (r1 Sol #4): None, so it may switch as always."""
-    if kind == 'task':
+    if kind == 'task' or internal:  # r2 Gemini #4: only a sub-agent's own run is internal (kind lookup may fail)
         return 'never'
     if automatic in ('wait', 'never'):
         return 'never' if kind == 'subagent' else automatic
-    if kind == 'subagent' and internal:
-        return 'never'
     return None
 
 
@@ -64,12 +62,9 @@ def is_cloud_lead_id(models: dict, model_id: str | None) -> bool:
 
 
 def is_ablated(model: dict | None, params: dict | None = None) -> bool:
-    """A refusal-ablated model or request (Devious presets, `ablate: true` in the preset's or the chat's params)."""
-    for source in ((_info(model).get('params') or {}), params or {}):
-        custom = source.get('custom_params') if isinstance(source.get('custom_params'), dict) else {}
-        if source.get('ablate') or custom.get('ablate'):
-            return True
-    return False
+    """A refusal-ablated model or request (Devious presets, `ablate` in the preset's or the chat's params), read the
+    way the payload code reads custom params (r2 Sol #3 / Gemini #3: JSON text, "false" is false)."""
+    return params_ablate(_info(model).get('params')) or params_ablate(params)
 
 
 def _truthy(value) -> bool:
@@ -112,10 +107,18 @@ async def ablated_in_db(models: dict, model_id: str) -> bool:
     database: the model's own entry and its base model's. An error counts as ablated (fail closed)."""
     from open_webui.models.models import Models
 
+    from open_webui.models.config import Config
+
     ids = list(dict.fromkeys([model_id, base_id(models, model_id)]))
     try:
         rows = await Models.get_models_by_ids(ids)
+        defaults = await Config.get('models.default_params', {}) or {}
     except Exception:
+        return True
+    # r2 Gemini #2: get_models_by_ids returns [] on a database error; a model marked cloud_safe always has its own row
+    if not any(row.id == model_id for row in rows):
+        return True
+    if params_ablate(defaults):  # r2 Sol #2: global defaults reach every model's requests
         return True
     return any(params_ablate(row.params.model_dump() if row.params else {}) for row in rows)
 

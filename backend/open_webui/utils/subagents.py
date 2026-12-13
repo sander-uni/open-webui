@@ -1008,7 +1008,8 @@ async def mixed_policy_for_continue(
                 'Error: this sub-agent was started by a local lead (without the rules for a cloud lead), so a cloud '
                 'lead cannot continue it. Start a new sub-agent instead.'
             )
-        offered = [m['id'] for m in await get_subagent_models(request, user, metadata.get('model') or {})]
+        lead_model = models.get(lead_id) or metadata.get('model') or {}  # r2 Gemini #1
+        offered = [m['id'] for m in await get_subagent_models(request, user, lead_model)]
         if model_id not in offered:
             return (
                 f'Error: {model_id} is no longer available to cloud leads. '
@@ -1308,8 +1309,10 @@ async def delegate(
 
     all_models = request.app.state.MODELS
     cloud_lead = is_cloud_lead_id(all_models, run['model_id'])
+    # r2 Gemini #1: the lead as it runs this turn (a multi-model turn's metadata['model'] is model 0)
+    lead_model = all_models.get(run['model_id']) or metadata.get('model') or {}
     if model_id or cloud_lead:
-        available_models = await get_subagent_models(request, UserModel(**user_data), metadata.get('model') or {})
+        available_models = await get_subagent_models(request, UserModel(**user_data), lead_model)
         available_ids = [model['id'] for model in available_models]
         if cloud_lead and not model_id:
             model_id = pick_loaded(all_models, available_ids, await manager_state(fresh=True))
@@ -1331,10 +1334,9 @@ async def delegate(
     model_id = model_id or run['model_id']
     if is_cloud_lead_id(all_models, model_id):
         return 'Error: sub-agents never run on cloud models; the owner allows local sub-agents only.'
-    if cloud_lead:
-        refused = await check_local_model(request, model_id)
-        if refused:
-            return refused
+    refused = await check_local_model(request, model_id)  # r2 Gemini #6: local leads too (owner switched meanwhile)
+    if refused:
+        return refused
     # another model than the lead's: its own preset (system prompt, params) applies, not the lead's
     other_model = base_id(all_models, model_id) != base_id(all_models, run['model_id'])
     delegated_files = []

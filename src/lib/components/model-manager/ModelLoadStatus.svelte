@@ -54,8 +54,13 @@
 					(e) => e?.message === messageId && e?.kind !== 'task' && (e?.why === 'parked' || e?.why === 'media')
 				)
 			: null;
+	// r2 Gemini #5: the other text model it waits for, as the model manager decides it (not ComfyUI, not itself)
 	$: onGpu =
-		(state?.phase === 'loading' ? state?.target : state?.model) || state?.switch_to || state?.pin_away || '';
+		[
+			state?.phase === 'loading' ? state?.target : state?.phase === 'ready' ? state?.model : null,
+			state?.switch_to,
+			state?.pin_away
+		].find((m) => !!m && m !== 'comfyui' && m !== id) ?? '';
 	$: parkedText = !parked
 		? ''
 		: parked.why === 'media'
