@@ -2397,7 +2397,12 @@ async def stop_tasks_by_chat_id_endpoint(request: Request, chat_id: str, user=De
 
     result = await stop_chat_tree(request.app.state.redis, chat_id, user.id, stop_own)
 
-    if not socket_id and str(result.get('message', '')).startswith('No tasks found'):
+    # fork (stop the whole tree): not when a reply started while the sub-agents were stopped (the owner's, a timer's)
+    if (
+        not socket_id
+        and str(result.get('message', '')).startswith('No tasks found')
+        and not await has_active_tasks(request.app.state.redis, chat_id)
+    ):
         messages_map = await Chats.get_messages_map_by_chat_id(chat_id) or {}
         for message_id, message in messages_map.items():
             if (message.get('user_id') or chat.user_id) != user.id:

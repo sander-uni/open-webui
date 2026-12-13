@@ -107,14 +107,40 @@ def test_a_queued_sub_agent_takes_no_slot_while_its_chat_stops(monkeypatch):
     monkeypatch.setattr(sa, 'get_subagent_room', room)
     monkeypatch.setattr(sa, 'engine_key', lambda request, model_id: 'k')
     sa._stopping.clear()
-    sa._begin_stopping(A)
-    with pytest.raises(asyncio.CancelledError):
-        asyncio.run(sa._take_slot(None, 'deleg_x', 'm', None, A))
-    sa._end_stopping(A)
-    asyncio.run(sa._leave_background('deleg_x', A))
+
+    async def run():
+        sa._begin_stopping(A)
+        with pytest.raises(asyncio.TimeoutError):               # it waits (its stop ends it), it does not take the slot
+            await asyncio.wait_for(sa._take_slot(None, 'deleg_x', 'm', None, A), 0.3)
+        assert 'deleg_x' not in sa._background_active
+        sa._end_stopping(A)
+        await asyncio.wait_for(sa._take_slot(None, 'deleg_x', 'm', None, A), 5)   # after the Stop: as before
+        assert 'deleg_x' in sa._background_active
+        await sa._leave_background('deleg_x', A)
+    asyncio.run(run())
 
 
-def test_while_stopping_no_turn_starts_and_no_new_sub_agent(monkeypatch):
+def test_a_second_stop_waits_and_does_not_cut_the_cleanup():
+    async def run():
+        T.tasks.clear()
+        done = []
+
+        async def work():
+            try:
+                await asyncio.sleep(60)
+            except asyncio.CancelledError:
+                await asyncio.sleep(0.2)                         # cleanup (a report written, a slot given back)
+                done.append('cleanup')
+                raise
+        _, task = await T.create_task(None, work(), id='chat-x', task_id='t-x')
+        await asyncio.sleep(0)
+        r1, r2 = await asyncio.gather(T.stop_task(None, 't-x'), T.stop_task(None, 't-x'))
+        assert done == ['cleanup'] and task.done()
+        assert r1['status'] and r2['status']
+    asyncio.run(run())
+
+
+def test_while_stopping_no_new_sub_agent_starts_and_marks_are_counted(monkeypatch):
     calls = []
 
     async def active(redis, chat_id):
@@ -126,9 +152,6 @@ def test_while_stopping_no_turn_starts_and_no_new_sub_agent(monkeypatch):
     sa._begin_stopping(LEAD)
     sa._begin_stopping(LEAD)                                        # (a sub-agent's own Stop may overlap)
     req = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(redis=None)))
-    asyncio.run(sa.process_pending_internal_messages(req, LEAD, 'u1', {'model_id': 'm'}))
-    asyncio.run(sa.process_pending_internal_messages(req, LEAD, 'u1', {'model_id': 'm'}, reply_id='r1'))
-    assert calls == []
     kw = dict(request=req, user_data={'id': 'u1'}, metadata={}, parent_chat_id=LEAD, parent_message_id='p1')
     assert asyncio.run(sa.delegate('task', '', **kw)) == 'Error: the chat was stopped.'
     monkeypatch.setattr(sa, 'is_saved_chat_id', lambda c: True)

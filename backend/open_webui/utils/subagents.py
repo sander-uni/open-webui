@@ -114,9 +114,10 @@ async def _stop_tasks(redis, task_ids) -> int:
     return stopped
 
 
-async def _descendants(chat_id: str, user_id: str) -> list[tuple[str, str]]:
+async def _descendants(chat_id: str, user_id: str, visited: list) -> list[tuple[str, str]]:
     """(chat, its parent) for every sub-agent chat below a chat (5 levels at most), each marked stopping as it is
-    found: a queued one then takes no slot, a report sent to one is kept."""
+    found (and recorded in visited at once, so the caller's finally always unmarks it): a queued one then takes no
+    slot, a report sent to one is kept."""
     found, todo, seen = [], [(chat_id, 0)], {chat_id}
     while todo:
         parent, depth = todo.pop(0)
@@ -130,6 +131,7 @@ async def _descendants(chat_id: str, user_id: str) -> list[tuple[str, str]]:
             if child_id in seen:
                 continue
             seen.add(child_id)
+            visited.append(child_id)
             _begin_stopping(child_id)
             found.append((child_id, parent))
             if depth < 4:
@@ -183,14 +185,14 @@ async def stop_chat_tree(redis, chat_id: str, user_id: str, stop_own):
         except Exception:
             log.exception('Failed to hold the reports of chat %s', chat_id)
         await own()
-        tree = await _descendants(chat_id, user_id)
-        visited += [child for child, _ in tree]
+        tree = await _descendants(chat_id, user_id, visited)
         had = {child: await list_task_ids_by_item_id(redis, child) for child, _ in tree}
+        busy = {child for child, _ in tree if child in _parent_locks}  # (a weak map: noted before it can vanish)
         await asyncio.gather(*(_stop_tasks(redis, ids) for ids in had.values() if ids))
-        # a sub-agent chat that had work, or whose lock is in use (a turn starting there): its waiting messages are
-        # kept and a task that began meanwhile is stopped
+        # a sub-agent chat that had work, has some now, or whose lock was in use (a turn starting there): its waiting
+        # messages are kept (under its lock, after that turn made its task) and a task that began meanwhile is stopped
         for child, parent in tree:
-            if had[child] or child in _parent_locks:
+            if had[child] or child in busy or await list_task_ids_by_item_id(redis, child):
                 for held in dict.fromkeys((child, parent if parent != chat_id else child)):
                     try:
                         await _hold_reports(held, user_id)
@@ -288,14 +290,14 @@ async def _take_slot(
         if (delegation_id, key) not in _background_queue:
             _background_queue.append((delegation_id, key))
     while True:
-        if chat_id and is_chat_stopping(chat_id):  # fork (stop the whole tree): stopped while it waited
-            raise asyncio.CancelledError()
         # fork (multi-chat slots): the owner's chats running or waiting on the engine hold slots first; sub-agents
         # take what is left (the model manager is the final gate and puts chats first all the same)
         room = await get_subagent_room(request, model_id, max_async)
         async with _background_lock:
             oldest = next((queued for queued, model in _background_queue if model == key), None)
-            if oldest == delegation_id and (room is None or _background_running(key) < room):
+            # fork (stop the whole tree): a sub-agent whose chat is being stopped takes no slot; its stop ends it
+            stopping = bool(chat_id) and is_chat_stopping(chat_id)
+            if oldest == delegation_id and not stopping and (room is None or _background_running(key) < room):
                 _background_queue.remove((delegation_id, key))
                 _background_active[delegation_id] = key
                 _background_lock.notify_all()
@@ -566,8 +568,6 @@ async def process_pending_internal_messages(
 ) -> None:
     """Answer pending messages once the chat is idle. With reply_id, answer only the messages queued under that
     reply as soon as it is saved, without waiting for its follow-ups, title and other background work."""
-    if is_chat_stopping(parent_chat_id):  # fork (stop the whole tree)
-        return
     lock = _parent_locks.setdefault(parent_chat_id, asyncio.Lock())
     if reply_id is None:
         while await has_active_tasks(source_request.app.state.redis, parent_chat_id):
@@ -579,8 +579,6 @@ async def process_pending_internal_messages(
             return
 
     async with lock:
-        if is_chat_stopping(parent_chat_id):  # fork: the Stop began while this waited
-            return
         if reply_id is None and await has_active_tasks(source_request.app.state.redis, parent_chat_id):
             return
 
@@ -1316,6 +1314,8 @@ async def continue_subagent(
         return result
 
     async with _follow_lock(child_id):
+        if is_chat_stopping(parent_chat_id) or is_chat_stopping(child_id):  # fork (stop the whole tree)
+            return 'Error: the chat was stopped.'
         if child_id in _child_waiters:
             # Still at work (or waiting for its slot): it reads the follow-up between its steps.
             continuation_id = _child_waiters[child_id]
@@ -1772,6 +1772,8 @@ async def delegate(
 
     try:
         async with _follow_lock(chat_id):  # fork: a follow-up for it (continue-by-id) joins this run
+            if is_chat_stopping(parent_chat_id):  # fork (stop the whole tree): it began while this was set up
+                raise RuntimeError('the chat was stopped.')
             _child_waiters[chat_id] = delegation_id
             _, child_task = await create_task(
                 request.app.state.redis,

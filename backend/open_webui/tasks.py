@@ -333,9 +333,12 @@ async def stop_task(redis, task_id: str):
     if not task:
         return {'status': False, 'message': f'Task with ID {task_id} not found.'}
 
-    task.cancel()  # Request task cancellation
+    # fork (stop the whole tree): a task already stopping is not cancelled again (that would cut its cleanup short);
+    # a second stop only waits for its end
+    if not task.done() and not task.cancelling():
+        task.cancel()  # Request task cancellation
     try:
-        await task  # Wait for the task to handle the cancellation
+        await asyncio.shield(task)  # Wait for the task to handle the cancellation
     except asyncio.CancelledError:
         # Task successfully canceled
         return {'status': True, 'message': f'Task {task_id} successfully stopped.'}
