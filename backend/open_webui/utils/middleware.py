@@ -6496,10 +6496,12 @@ async def streaming_chat_response_handler(response, ctx):
                     # The user sent a message meanwhile: stop here, and it is answered next with these results.
                     # fork on 0.13.5 (owner): never while the reply takes interjections; the run goes on and a
                     # queued message is answered after it, as before the merge
-                    if (
-                        interjection_run is None
-                        and is_saved_chat_id(metadata.get('chat_id'))
-                        and await ChatMessages.has_queued_message(metadata['chat_id'], metadata['message_id'])
+                    # fork (msg-between-steps): a message from another chat (send_message, a follow-up to a
+                    # working sub-agent) always stops here: those tools promise it is read between tool calls
+                    if is_saved_chat_id(metadata.get('chat_id')) and (
+                        await ChatMessages.has_queued_chat_message(metadata['chat_id'], metadata['message_id'])
+                        if interjection_run is not None
+                        else await ChatMessages.has_queued_message(metadata['chat_id'], metadata['message_id'])
                     ):
                         break
 

@@ -400,6 +400,15 @@ class ChatMessageTable:
             for meta in await self.get_pending_message_metas(chat_id, message_id, db)
         )
 
+    async def has_queued_chat_message(
+        self, chat_id: str, message_id: str, db: Optional[AsyncSession] = None
+    ) -> bool:
+        """fork (msg-between-steps): whether another chat (not the user) sent a message while this reply ran."""
+        return any(
+            meta.get('internal') is True and meta.get('type') == 'message'
+            for meta in await self.get_pending_message_metas(chat_id, message_id, db)
+        )
+
     async def get_messages_by_chat_id(self, chat_id: str, db: Optional[AsyncSession] = None) -> list[ChatMessageModel]:
         async with get_async_db_context(db) as db:
             result = await db.execute(
