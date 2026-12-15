@@ -3863,7 +3863,12 @@ async def background_tasks_handler(ctx):
         tasks = {key: value for key, value in (tasks or {}).items() if key != TASKS.FOLLOW_UP_GENERATION}
         try:
             await process_pending_internal_messages(
-                request, metadata['chat_id'], user.id, get_pending_run(metadata), reply_id=metadata['message_id']
+                request,
+                metadata['chat_id'],
+                user.id,
+                get_pending_run(metadata),
+                reply_id=metadata['message_id'],
+                chat_messages_only=bool(ctx.get('chat_message_break')),  # fork (msg-between-steps)
             )
         except Exception:
             log.exception('Failed to answer queued messages for chat %s', metadata['chat_id'])
@@ -6498,12 +6503,13 @@ async def streaming_chat_response_handler(response, ctx):
                     # queued message is answered after it, as before the merge
                     # fork (msg-between-steps): a message from another chat (send_message, a follow-up to a
                     # working sub-agent) always stops here: those tools promise it is read between tool calls
-                    if is_saved_chat_id(metadata.get('chat_id')) and (
-                        await ChatMessages.has_queued_chat_message(metadata['chat_id'], metadata['message_id'])
-                        if interjection_run is not None
-                        else await ChatMessages.has_queued_message(metadata['chat_id'], metadata['message_id'])
-                    ):
-                        break
+                    if is_saved_chat_id(metadata.get('chat_id')):
+                        if interjection_run is None:
+                            if await ChatMessages.has_queued_message(metadata['chat_id'], metadata['message_id']):
+                                break
+                        elif await ChatMessages.has_queued_chat_message(metadata['chat_id'], metadata['message_id']):
+                            ctx['chat_message_break'] = True  # only those are answered next; the rest waits on
+                            break
 
                     try:
                         new_form_data = {

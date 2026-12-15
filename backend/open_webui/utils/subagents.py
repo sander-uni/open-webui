@@ -425,6 +425,9 @@ def get_pending_run(metadata: dict, model_id: str | None = None) -> dict:
         'machine_id': metadata.get('machine_id'),
         'features': metadata.get('features') or {},
         'variables': metadata.get('variables') or {},
+        # fork (msg-between-steps): a turn that goes on with the work keeps its files and folder
+        'files': copy.deepcopy(metadata.get('files') or []),
+        'folder_id': metadata.get('folder_id'),
     }
 
 
@@ -434,9 +437,12 @@ async def process_pending_internal_messages(
     user_id: str,
     run: dict,
     reply_id: str | None = None,
+    chat_messages_only: bool = False,
 ) -> None:
     """Answer pending messages once the chat is idle. With reply_id, answer only the messages queued under that
-    reply as soon as it is saved, without waiting for its follow-ups, title and other background work."""
+    reply as soon as it is saved, without waiting for its follow-ups, title and other background work.
+    fork (msg-between-steps): chat_messages_only = the reply stopped early for a message from another chat: answer
+    only those now; everything else waiting under it moves under the new reply and is answered after that one."""
     lock = _parent_locks.setdefault(parent_chat_id, asyncio.Lock())
     if reply_id is None:
         while await has_active_tasks(source_request.app.state.redis, parent_chat_id):
@@ -482,6 +488,14 @@ async def process_pending_internal_messages(
                     message
                     for message in pending
                     if message.get('parentId') == reply_id and is_read_while_working(message.get('meta') or {})
+                ]
+            waiting = pending
+            if chat_messages_only:
+                pending = [
+                    message
+                    for message in pending
+                    for meta in [message.get('meta') or {}]
+                    if meta.get('internal') is True and meta.get('type') == 'message'
                 ]
             if not pending:
                 return
@@ -606,6 +620,28 @@ async def process_pending_internal_messages(
                 'model': model_id,
                 'timestamp': int(time.time()),
             }
+            # fork (msg-between-steps): what still waits under the stopped reply waits under the new one, so the
+            # end of that reply answers it (as it would have been at the end of the stopped one)
+            moved_ids = []
+            if chat_messages_only:
+                batch_ids = {message['id'] for message in batch}
+                old_parent = first.get('parentId')
+                moved_ids = [
+                    message['id']
+                    for message in waiting
+                    if message['id'] not in batch_ids
+                    and message.get('parentId') == old_parent
+                    and message['id'] in messages
+                ]
+                for message_id in moved_ids:
+                    messages[message_id]['parentId'] = assistant_message_id
+                    assistant_message['childrenIds'].append(message_id)
+                if moved_ids and old_parent in messages:
+                    messages[old_parent]['childrenIds'] = [
+                        child_id
+                        for child_id in messages[old_parent].get('childrenIds', [])
+                        if child_id not in set(moved_ids)
+                    ]
 
             if parent_id and parent_id in messages:
                 parent_children = [
@@ -620,7 +656,9 @@ async def process_pending_internal_messages(
 
             if removed_ids:
                 await ChatMessages.delete_message_ids_by_chat_id(parent_chat_id, removed_ids, db=session)
-            for message_id in dict.fromkeys((first.get('parentId'), parent_id, user_message_id, assistant_message_id)):
+            for message_id in dict.fromkeys(
+                (first.get('parentId'), parent_id, user_message_id, assistant_message_id, *moved_ids)
+            ):
                 if message_id in messages:
                     await ChatMessages.upsert_message(
                         message_id, parent_chat_id, user_id, messages[message_id], db=session
@@ -679,6 +717,8 @@ async def process_pending_internal_messages(
             'variables': run.get('variables') or {},
             'chat_variables': chat_context.get('chat_variables'),
         }
+        if run.get('folder_id'):
+            form_data['folder_id'] = run['folder_id']  # fork (msg-between-steps)
         if machine_id_of(run):
             form_data['machine_id'] = machine_id_of(run)
 
