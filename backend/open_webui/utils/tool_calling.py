@@ -42,7 +42,8 @@ def subagent_final_prompt(stop_reason=None):
     """fork: the last turn's prompt of a sub-agent; stop_reason = why tools are off, None = its step limit."""
     if not stop_reason:
         return SUBAGENT_FINAL_PROMPT
-    reason = stop_reason.removeprefix('Error: ')
+    # no advice to call a tool again: tools are off now
+    reason = stop_reason.removeprefix('Error: ').removesuffix(' Retry a complete call.')
     return (
         f'Tool use has stopped for this run (this is not a step limit). Reason: {reason} Write your final report for '
         'the lead now: what you did and found, which files you changed (if any), and what is unfinished.'
@@ -328,7 +329,8 @@ def tool_call_key(call):
 def tool_repetition_error(call, previous_calls):
     """Stop unchanged retries after two consecutive failures; successful polls can repeat."""
     key = tool_call_key(call)
-    recent = previous_calls[-2:]
+    # fork: a call of a cut-off reply never ran, so it is no failed try
+    recent = [item for item in previous_calls if not item.get('cut_off')][-2:]
     if len(recent) == 2 and all(tool_call_key(item) == key and item.get('status') == 'failed' for item in recent):
         return 'Error: the same tool call failed twice. Finish using the available results.'
     return None

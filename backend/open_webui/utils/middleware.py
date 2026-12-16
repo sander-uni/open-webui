@@ -6217,6 +6217,8 @@ async def streaming_chat_response_handler(response, ctx):
                             arguments=function.get('arguments', '{}'),
                             status='failed' if error else item.get('status', 'in_progress'),
                         )
+                        if cut_off:
+                            item['cut_off'] = True  # fork: not a failed try for tool_repetition_error
                         tool = metadata.get('tools', {}).get(item['name'])
                         error = error or (
                             prepare_tool_call(
