@@ -23,6 +23,30 @@ SUBAGENT_FINAL_PROMPT = (
 INCOMPLETE_CALL_ERROR = (
     'Error: the model response was incomplete; its tool calls were not executed. Retry a complete call.'
 )
+# fork: a reply cut off at its output limit (finish_reason 'length') keeps its tools, so the model can write in parts
+CUT_OFF_CALL_ERROR = (
+    'Error: your reply was cut off at its output limit, so none of its tool calls ran. Make the next call smaller: '
+    'write a large file in parts, the first part with one call and each next part appended with its own call.'
+)
+# fork: this many cut-off replies in a row end tool use
+MAX_CUT_OFF_REPLIES = 3
+CUT_OFF_STOP_REASON = f'{MAX_CUT_OFF_REPLIES} replies in a row were cut off at the output limit.'
+
+
+def incomplete_call_error(finish_reason):
+    """fork: the error for the tool calls of an unfinished reply."""
+    return CUT_OFF_CALL_ERROR if finish_reason == 'length' else INCOMPLETE_CALL_ERROR
+
+
+def subagent_final_prompt(stop_reason=None):
+    """fork: the last turn's prompt of a sub-agent; stop_reason = why tools are off, None = its step limit."""
+    if not stop_reason:
+        return SUBAGENT_FINAL_PROMPT
+    reason = stop_reason.removeprefix('Error: ')
+    return (
+        f'Tool use has stopped for this run (this is not a step limit). Reason: {reason} Write your final report for '
+        'the lead now: what you did and found, which files you changed (if any), and what is unfinished.'
+    )
 
 
 def add_tool_call_metadata(tools, *, labels=False, approval=False, language='English'):

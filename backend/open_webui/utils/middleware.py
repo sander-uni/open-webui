@@ -183,15 +183,19 @@ from open_webui.utils.tool_permissions import (
     set_tool_approval_prompt,
 )
 from open_webui.utils.tool_calling import (
+    CUT_OFF_CALL_ERROR,
+    CUT_OFF_STOP_REASON,
     FINAL_ANSWER_PROMPT,
     INCOMPLETE_CALL_ERROR,
-    SUBAGENT_FINAL_PROMPT,
+    MAX_CUT_OFF_REPLIES,
     add_tool_call_metadata,
     final_answer_payload,
+    incomplete_call_error,
     prepare_tool_call,
     recover_tool_calls,
     set_tool_call_metadata,
     split_tool_calls,
+    subagent_final_prompt,
     tool_repetition_error,
 )
 from open_webui.utils.tool_search import apply_tool_search, resolve_tool_call, split_tool_call_batches
@@ -6068,7 +6072,7 @@ async def streaming_chat_response_handler(response, ctx):
                         calls = split_tool_calls(response_tool_calls) if not incomplete else response_tool_calls
                         if incomplete:
                             for call in calls:
-                                call['execution_error'] = INCOMPLETE_CALL_ERROR
+                                call['execution_error'] = incomplete_call_error(finish_reason)
                         tool_calls.append(calls)
 
                     # Responses API path: extract function_call items from output
@@ -6091,7 +6095,7 @@ async def streaming_chat_response_handler(response, ctx):
                                         'id': call_id,
                                         'index': len(responses_api_tool_calls),
                                         **(
-                                            {'execution_error': INCOMPLETE_CALL_ERROR}
+                                            {'execution_error': incomplete_call_error(finish_reason)}
                                             if incomplete or item.get('status') != 'completed'
                                             else {}
                                         ),
@@ -6131,6 +6135,7 @@ async def streaming_chat_response_handler(response, ctx):
                 )
                 final_answer_requested = form_data.get('tool_choice') == 'none'
                 stop_reason = None
+                cut_off_replies = 0  # fork: in a row
                 citation_source_ids = metadata.setdefault('citation_source_ids', {})
                 get_source_context(
                     (message or {}).get('sources') or metadata.get('sources', []),
@@ -6191,7 +6196,11 @@ async def streaming_chat_response_handler(response, ctx):
                     output_by_call_id = {
                         item.get('call_id'): item for item in output if item.get('type') == 'function_call'
                     }
-                    for tool_call in split_tool_call_batches(tool_calls.pop(0), metadata.get('tools', {})):
+                    round_calls = split_tool_call_batches(tool_calls.pop(0), metadata.get('tools', {}))
+                    # fork: a reply cut off at its output limit may try again with smaller calls
+                    cut_off = any(call.get('execution_error') == CUT_OFF_CALL_ERROR for call in round_calls)
+                    cut_off_replies = cut_off_replies + 1 if cut_off else 0
+                    for tool_call in round_calls:
                         error = tool_call.get('execution_error') or resolve_tool_call(
                             tool_call, metadata.get('tools', {})
                         )
@@ -6219,11 +6228,13 @@ async def streaming_chat_response_handler(response, ctx):
                             if tool
                             else f'Error: Tool "{item["name"]}" not found.'
                         )
-                        blocked = tool_repetition_error(item, tool_history)
+                        blocked = None if cut_off else tool_repetition_error(item, tool_history)
                         is_incomplete = tool_call.get('execution_error') == INCOMPLETE_CALL_ERROR
                         stop_reason = (
                             stop_reason or round_error or blocked or (INCOMPLETE_CALL_ERROR if is_incomplete else None)
                         )
+                        if cut_off_replies >= MAX_CUT_OFF_REPLIES:
+                            stop_reason = stop_reason or CUT_OFF_STOP_REASON
                         error = f'Error: {round_error}' if round_error else error or blocked
                         if error:
                             tool_history.append(item)
@@ -6667,14 +6678,17 @@ async def streaming_chat_response_handler(response, ctx):
                                 extra_params=extra_params,
                             )
 
-                        final_answer_requested = bool(stop_reason) or (
+                        at_step_limit = (
                             max_tool_call_iterations is not None and tool_call_iterations >= max_tool_call_iterations
                         )
+                        final_answer_requested = bool(stop_reason) or at_step_limit
                         if final_answer_requested:
-                            # fork: a sub-agent at its step limit writes its report for the lead
+                            # fork: a sub-agent whose tools are off writes its report for the lead, with the real reason
                             new_form_data = final_answer_payload(
                                 new_form_data,
-                                SUBAGENT_FINAL_PROMPT if metadata.get('subagent') else FINAL_ANSWER_PROMPT,
+                                subagent_final_prompt(None if at_step_limit else stop_reason)
+                                if metadata.get('subagent')
+                                else FINAL_ANSWER_PROMPT,
                             )
                         new_form_data = normalize_messages_for_model(new_form_data)
 
