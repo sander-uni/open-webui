@@ -2,6 +2,7 @@ import asyncio
 import base64
 import logging
 import math
+import re
 import time
 import urllib.request
 from contextlib import AsyncExitStack
@@ -101,8 +102,13 @@ class MCPServerNotAnswering(ConnectionError):
     """Fork: the server accepted the connection but no MCP answer came (handshake or tool call)."""
 
 
-# Fork: sessions dropped after a failed call; they end in the background (their DELETE may wait on a frozen server).
+# Fork: sessions ended after a failed call or by disconnect(); they end in the background (their DELETE may wait on a
+# frozen server).
 _dropped_sessions: set[asyncio.Task] = set()
+
+# Fork: the SDK's own wait timeout (shared/jsonrpc_dispatcher.py: f"Request {method!r} timed out"); any other
+# REQUEST_TIMEOUT error was sent by the server.
+_SDK_TIMEOUT = re.compile(r"Request ('.*'|\".*\") timed out", re.DOTALL)
 
 
 def _leaf_errors(e: BaseException) -> list[BaseException]:
@@ -117,7 +123,7 @@ def _leaf_failure(leaf: BaseException) -> Optional[str]:
     if isinstance(leaf, (TimeoutError, httpx2.TimeoutException)):
         return 'the wait timed out'
     if isinstance(leaf, MCPError):
-        if leaf.code == REQUEST_TIMEOUT:
+        if leaf.code == REQUEST_TIMEOUT and _SDK_TIMEOUT.fullmatch(leaf.message):
             return 'the wait timed out'
         if leaf.code == CONNECTION_CLOSED and leaf.message == 'Connection closed':
             return 'the connection closed'
@@ -133,13 +139,24 @@ def transport_failure(e: BaseException) -> Optional[str]:
     """Fork: what the transport observed when no MCP answer arrived, or None when the server did answer (an MCP error).
 
     The SDK reports a dead connection as an MCPError it makes itself ("Connection closed", "SSE stream ended
-    without a response") or as a task-group error around the httpx exception.
+    without a response") or as a task-group error around the httpx exception. A group that also holds a
+    cancellation (or KeyboardInterrupt / SystemExit) is never a transport failure.
     """
-    observed = {_leaf_failure(leaf) for leaf in _leaf_errors(e)}
+    leaves = _leaf_errors(e)
+    if not all(isinstance(leaf, Exception) for leaf in leaves):
+        return None
+    observed = {_leaf_failure(leaf) for leaf in leaves}
     for failure in ('no connection', 'the wait timed out', 'the connection closed', 'the response stream ended'):
         if failure in observed:
             return failure
     return 'the connection broke' if 'the connection broke' in observed else None
+
+
+def _end_in_background(session_task: asyncio.Task) -> None:
+    if not session_task.done():
+        session_task.cancel()
+        _dropped_sessions.add(session_task)
+        session_task.add_done_callback(_dropped_sessions.discard)
 
 
 def _seconds(elapsed: float) -> str:
@@ -193,6 +210,13 @@ class MCPClient:
         self.server_name = server_name
         self.instructions: Optional[str] = None
         self.tool_definitions: dict[str, dict] = {}
+        # Fork: every session task still alive (a retired one ends once its calls in flight have settled, or at
+        # disconnect()), the tool calls in flight per session task, and the single-flight reconnect.
+        self._sessions: set[asyncio.Task] = set()
+        self._calls: dict[Optional[asyncio.Task], int] = {}
+        self._connect_lock = asyncio.Lock()
+        self._connect_attempt = 0
+        self._connect_error: Optional[Exception] = None
 
     async def elicit(self, context, params):
         try:
@@ -242,12 +266,15 @@ class MCPClient:
             await check_reachable(url)
         # A failed request makes the SDK cancel the task that opened the session, so it gets its own task.
         connected = asyncio.get_running_loop().create_future()
-        self.session_task = asyncio.create_task(self.run_session(url, headers, auth, connected, tether))
+        session_task = asyncio.create_task(self.run_session(url, headers, auth, connected, tether))
+        self._sessions.add(session_task)
+        session_task.add_done_callback(self._sessions.discard)
+        self.session_task = session_task
         try:
             await connected
         except BaseException:
-            # Keep connect_kwargs so the next tool call can try again.
-            await self.close_session()
+            # Keep connect_kwargs so the next tool call can try again. Fork: close only the session this call started.
+            await self.close_session(session_task)
             raise
 
     async def run_session(
@@ -277,19 +304,23 @@ class MCPClient:
                     read_timeout_seconds=MCP_INITIALIZE_TIMEOUT,
                     elicitation_callback=self.elicit if self.event_caller else None,
                 ) as client:
-                    self.client = client
-                    self.instructions = client.instructions
-                    connected.set_result(None)
-                    await asyncio.sleep(math.inf)
+                    try:
+                        # Fork: only the current session is published, and it is unpublished before Client.__aexit__
+                        # closes it, so no call ever picks up a dying session.
+                        if self.session_task is asyncio.current_task():
+                            self.client = client
+                        self.instructions = client.instructions
+                        connected.set_result(None)
+                        await asyncio.sleep(math.inf)
+                    finally:
+                        if self.client is client:
+                            self.client = None
         except Exception as e:
             if connected.done():
                 log.exception("Lost connection to MCP server '%s'", self.server_name)
             else:
                 connected.set_exception(e)
         finally:
-            # Fork: a dropped session ends later; it must not clear the client of the session that replaced it.
-            if self.session_task in (None, asyncio.current_task()):
-                self.client = None
             if not connected.done():
                 connected.set_exception(RuntimeError('MCP client failed to connect.'))
 
@@ -329,13 +360,14 @@ class MCPClient:
             # The session ends for good when the server drops it, e.g. on a restart.
             started = time.monotonic()
             try:
-                await self.connect(**self.connect_kwargs)
+                await self.reconnect()
             except Exception as e:
                 error = self.failure_message(e, time.monotonic() - started, during_call=False)
                 if error is None:
                     raise
                 raise error from e
-        if not self.client:
+        client, session_task = self.client, self.session_task
+        if not client:
             raise RuntimeError('MCP client is not connected.')
 
         # math.inf is the SDK's own "no timeout"; None would fall back to MCP_INITIALIZE_TIMEOUT.
@@ -343,18 +375,23 @@ class MCPClient:
         if AIOHTTP_CLIENT_TIMEOUT_TOOL_SERVER is not None and AIOHTTP_CLIENT_TIMEOUT_TOOL_SERVER > 0:
             tool_call_timeout = AIOHTTP_CLIENT_TIMEOUT_TOOL_SERVER
 
-        session_task, started = self.session_task, time.monotonic()
+        started = time.monotonic()
+        self._calls[session_task] = self._calls.get(session_task, 0) + 1
         try:
-            result = await self.client.call_tool(function_name, function_args, read_timeout_seconds=tool_call_timeout)
+            result = await client.call_tool(function_name, function_args, read_timeout_seconds=tool_call_timeout)
         except Exception as e:
             error = self.failure_message(e, time.monotonic() - started, during_call=True)
             if error is None:
                 raise
-            # Fork: the session may be dead without ending (seen with initialize-handshake servers): drop it, so
+            # Fork: the session may be dead without ending (seen with initialize-handshake servers): retire it, so
             # the next call connects again instead of reusing it.
-            if self.session_task is session_task:
-                self.drop_session()
+            self.retire_session(session_task)
             raise error from e
+        finally:
+            self._calls[session_task] -= 1
+            if not self._calls[session_task]:
+                del self._calls[session_task]
+                self._end_if_retired(session_task)
         if not result:
             raise Exception('No result returned from MCP tool call.')
 
@@ -405,15 +442,34 @@ class MCPClient:
         log.warning('%s', error, exc_info=None if isinstance(error, MCPServerUnreachable) else e)
         return error
 
-    def drop_session(self):
-        """Fork: forget the session now, keeping connect_kwargs; it ends in the background."""
-        session_task = self.session_task
-        self.session_task = None
-        self.client = None
-        if session_task is not None and not session_task.done():
-            session_task.cancel()
-            _dropped_sessions.add(session_task)
-            session_task.add_done_callback(_dropped_sessions.discard)
+    async def reconnect(self):
+        """Fork: tool calls that find no session share one connect, and its failure (single flight)."""
+        attempt = self._connect_attempt
+        async with self._connect_lock:
+            if self.client or not self.connect_kwargs:
+                return
+            if attempt != self._connect_attempt and self._connect_error is not None:
+                raise self._connect_error  # the connect this call waited for failed
+            self._connect_attempt += 1
+            self._connect_error = None
+            try:
+                await self.connect(**self.connect_kwargs)
+            except Exception as e:
+                self._connect_error = e
+                raise
+
+    def retire_session(self, session_task: Optional[asyncio.Task]):
+        """Fork: new calls connect again, keeping connect_kwargs; the session itself ends in the background once
+        no call is in flight on it (its other calls keep running)."""
+        if self.session_task is session_task:
+            self.session_task = None
+            self.client = None
+        self._end_if_retired(session_task)
+
+    def _end_if_retired(self, session_task: Optional[asyncio.Task]):
+        if session_task is None or session_task is self.session_task or self._calls.get(session_task):
+            return
+        _end_in_background(session_task)
 
     async def call_tool(self, function_name: str, function_args: dict) -> list[dict] | MCPAppResult:
         raw = await self.call_tool_raw(function_name, function_args)
@@ -541,16 +597,22 @@ class MCPClient:
         client that was never connected is safe.
         """
         self.connect_kwargs = None
+        # Fork: retired and replaced sessions end too, in the background (a frozen server must not hold the turn).
+        for session_task in list(self._sessions):
+            if session_task is not self.session_task:
+                _end_in_background(session_task)
         await self.close_session()
 
-    async def close_session(self):
-        session_task = self.session_task
+    async def close_session(self, session_task: Optional[asyncio.Task] = None):
+        """Close the current session, or (fork) only the given one: never a session another caller made."""
+        session_task = session_task or self.session_task
         if session_task is None:
             return
 
         # Prevent double-close from concurrent callers
-        self.session_task = None
-        self.client = None
+        if self.session_task is session_task:
+            self.session_task = None
+            self.client = None
         session_task.cancel()
 
         try:

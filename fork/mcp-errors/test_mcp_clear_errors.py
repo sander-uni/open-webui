@@ -296,6 +296,216 @@ async def case_g_cancel(mode, server):
         await client.disconnect()
 
 
+def sessions_of(client):
+    """The session tasks of this MCPClient that are still alive."""
+    alive = []
+    for task in asyncio.all_tasks():
+        coro = task.get_coro()
+        frame = getattr(coro, 'cr_frame', None)
+        if not task.done() and getattr(coro, '__qualname__', '') == 'MCPClient.run_session' and frame is not None:
+            if frame.f_locals.get('self') is client:
+                alive.append(task)
+    return alive
+
+
+async def settle(predicate, seconds=3.0):
+    for _ in range(int(seconds / 0.05)):
+        if predicate():
+            return True
+        await asyncio.sleep(0.05)
+    return predicate()
+
+
+async def case_i_sibling_call(mode, server):
+    """r1 finding 1: a call that gets no answer must not take a sibling call on the same session down with it."""
+    saved = C.create_httpx_client, C.AIOHTTP_CLIENT_TIMEOUT_TOOL_SERVER
+    if mode == 'auto':
+        # The auto-mode session reads JSON responses, where an httpx read timeout ends the whole session (SDK
+        # behaviour); A's answer is lost through the SDK's own per-call timeout instead.
+        C.create_httpx_client = lambda headers=None, auth=None: _original_httpx_client(headers, auth)
+        C.AIOHTTP_CLIENT_TIMEOUT_TOOL_SERVER = 1.5
+        b_after, observed = 1.0, 'the wait timed out'
+    else:
+        b_after, observed = 1.5, 'the response stream ended'  # A's SSE stream ends at the 2 s read timeout
+    try:
+        client = C.MCPClient(server_name='blender')
+        await client.connect(url=server.url)
+        old = client.session_task
+        (server.markers / 'block-started').unlink(missing_ok=True)
+        a = asyncio.create_task(client.call_tool('block', {}))
+        await server.block_started()
+        await asyncio.sleep(b_after)
+        b = asyncio.create_task(client.call_tool('slow', {'seconds': 1.0}))
+        await expect(a, C.MCPServerNotAnswering, 'stopped answering during this call', observed)
+        assert not b.done(), 'B ended before A failed: the calls did not overlap'
+        result = await b
+        assert result == [{'type': 'text', 'text': 'slow 1.0'}], result
+        await ok(client, '3')
+        assert client.session_task is not old, 'the third call reused the retired session'
+        assert await settle(old.done), 'the retired session is still alive after its last call settled'
+        await client.disconnect()
+    finally:
+        C.create_httpx_client, C.AIOHTTP_CLIENT_TIMEOUT_TOOL_SERVER = saved
+
+
+async def case_j_call_while_unwinding(mode, server):
+    """r1 finding 2: a call arriving while the old session unwinds reconnects; it never gets the SDK's RuntimeError
+    ("Client must be used within an async context manager") nor a "stopped answering" for a call never sent.
+    Two held windows: inside the run_session teardown after Client.__aexit__ failed (the dispatcher is closed, the
+    SDK session still set), and after a clean Client.__aexit__ (the SDK session cleared)."""
+    problems = []
+    for window in ('http client close', 'clean Client exit'):
+        reached, release, held = asyncio.Event(), asyncio.Event(), []
+
+        async def hold():
+            if not held:  # only the first session's teardown is held
+                held.append(True)
+                reached.set()
+                await release.wait()
+
+        class HeldHttp(httpx2.AsyncClient):
+            async def __aexit__(self, *exc):
+                if window == 'http client close':
+                    await hold()
+                return await super().__aexit__(*exc)
+
+        class HeldClient(_original_client):
+            async def __aexit__(self, *exc):
+                try:
+                    return await super().__aexit__(*exc)
+                finally:
+                    if window == 'clean Client exit':
+                        self._session = None  # the state a clean exit leaves
+                        await hold()
+
+        saved = C.create_httpx_client, C.Client
+        C.create_httpx_client = lambda headers=None, auth=None: HeldHttp(
+            headers=headers, auth=auth, timeout=httpx2.Timeout(5, read=READ)
+        )
+        C.Client = functools.partial(HeldClient, mode='legacy') if mode == 'legacy' else HeldClient
+        client = C.MCPClient(server_name='blender')
+        try:
+            await client.connect(url=server.url)
+            await ok(client, '1')
+            old = client.session_task
+            old.cancel()  # the session ends by itself (the SDK cancels the task that opened it when its transport fails)
+            await asyncio.wait_for(reached.wait(), 5)
+            try:
+                await ok(client, '2')
+            except Exception as e:
+                problems.append(f'[{window}] {type(e).__name__}: {e}')
+            else:
+                assert client.session_task is not old
+        finally:
+            release.set()
+            C.create_httpx_client, C.Client = saved
+        await client.disconnect()
+    assert not problems, ' | '.join(problems)
+
+
+async def case_k_single_flight(mode, server):
+    """r1 finding 3: concurrent calls that find no session share one connect (and its failure)."""
+    client = C.MCPClient(server_name='blender')
+    await client.connect(url=server.url)
+    await client.close_session()  # the session is gone, connect_kwargs stay
+    results = await asyncio.gather(*(client.call_tool('ok', {'x': str(i)}) for i in range(5)))
+    assert results == [[{'type': 'text', 'text': f'ok {i}'}] for i in range(5)], results
+    alive = sessions_of(client)
+    assert alive == [client.session_task], f'{len(alive)} session tasks alive after 5 concurrent reconnects'
+    await client.disconnect()
+    assert await settle(lambda: not sessions_of(client)), sessions_of(client)
+    # A server that does not answer the handshake: the concurrent calls share one wait, not one each in turn.
+    with socket.socket() as listener:
+        listener.bind(('127.0.0.1', 0))
+        listener.listen(64)
+        client = C.MCPClient(server_name='blender')
+        url = f'http://127.0.0.1:{listener.getsockname()[1]}/mcp'
+        client.connect_kwargs = {'url': url, 'headers': None, 'auth': None, 'tether': None}
+        calls = [
+            expect(client.call_tool('ok', {'x': str(i)}), C.MCPServerNotAnswering, 'did not answer the MCP handshake')
+            for i in range(3)
+        ]
+        for _, elapsed, _ in await asyncio.gather(*calls):
+            assert elapsed < READ + INIT + 1, f'a call waited {elapsed:.1f} s (handshakes one after another?)'
+        assert await settle(lambda: not sessions_of(client)), sessions_of(client)
+        await client.disconnect()
+
+
+async def case_l_cancelled_connect(mode, server):
+    """r1 finding 3: a cancelled connect closes only the session it started, not one another caller built."""
+    with socket.socket() as listener:
+        listener.bind(('127.0.0.1', 0))
+        listener.listen(64)
+        client = C.MCPClient(server_name='blender')
+        a = asyncio.create_task(client.connect(url=f'http://127.0.0.1:{listener.getsockname()[1]}/mcp'))
+        assert await settle(lambda: client.session_task is not None), 'connect A did not start its session'
+        await client.connect(url=server.url)
+        b = client.session_task
+        a.cancel()
+        try:
+            await a
+            raise AssertionError('connect A finished')
+        except asyncio.CancelledError:
+            pass
+        assert client.session_task is b and not b.done() and client.client is not None, 'B was closed by A'
+        await ok(client, '1')
+        assert client.session_task is b
+        await client.disconnect()
+        assert await settle(lambda: not sessions_of(client)), sessions_of(client)
+
+
+async def case_m_disconnect_ends_all(mode, server):
+    """r1 finding 3 / invariant: disconnect() ends every session this client started, also replaced ones."""
+    saved = C.create_httpx_client
+    # The SDK's own read timeout: the call in flight must not end the replaced session by itself here.
+    C.create_httpx_client = lambda headers=None, auth=None: _original_httpx_client(headers, auth)
+    try:
+        await _disconnect_ends_all(server)
+    finally:
+        C.create_httpx_client = saved
+
+
+async def _disconnect_ends_all(server):
+    client = C.MCPClient(server_name='blender')
+    await client.connect(url=server.url)
+    first = client.session_task
+    (server.markers / 'block-started').unlink(missing_ok=True)
+    call = asyncio.create_task(client.call_tool('block', {}))  # a call in flight on the first session
+    await server.block_started()
+    await client.connect(url=server.url)  # a second chat-start connect replaces the first session
+    assert client.session_task is not first and not first.done()
+    await ok(client, '1')
+    await client.disconnect()
+    assert await settle(lambda: not sessions_of(client)), f'{len(sessions_of(client))} session tasks alive'
+    assert await settle(call.done), 'the call on the replaced session is still waiting'
+    call.cancel()
+
+
+async def case_n_server_timeout_error(mode, server):
+    """r1 finding 4: a JSON-RPC error the server sends with code REQUEST_TIMEOUT keeps its text and the session."""
+    client = C.MCPClient(server_name='blender')
+    await client.connect(url=server.url)
+    session = client.session_task
+    text, _, e = await expect(client.call_tool('backend_timeout', {}), MCPError, 'the render backend timed out')
+    assert 'MCP server' not in text and e.error.code == -32001, text
+    assert client.session_task is session, 'the session was dropped'
+    await ok(client, '1')
+    assert client.session_task is session
+    await client.disconnect()
+
+
+async def case_v_mixed_group(mode):
+    """r1 finding 5: a group with a non-Exception leaf is never a transport failure."""
+    for leaf in (asyncio.CancelledError(), KeyboardInterrupt(), SystemExit(0)):
+        group = BaseExceptionGroup('g', [httpx2.ReadTimeout(''), BaseExceptionGroup('h', [OSError('x'), leaf])])
+        got = C.transport_failure(group)
+        assert got is None, f'{type(leaf).__name__} in the group: {got!r}'
+    assert C.transport_failure(MCPError(-32001, "Request 'tools/call' timed out")) == 'the wait timed out'
+    assert C.transport_failure(MCPError(-32001, 'Request \'it\\\'s\' timed out')) == 'the wait timed out'
+    assert C.transport_failure(MCPError(-32001, 'the render backend timed out after 30 s')) is None
+    assert C.transport_failure(MCPError(-32001, "Request 'x' timed out, retry later")) is None
+
+
 class FakeSession:
     def __init__(self, error):
         self.error = error
@@ -348,6 +558,7 @@ async def run_all():
             print(f'    FAIL {label}: {type(e).__name__}: {e}')
 
     await run('(u) classifier, cancel groups, answered errors, tether', case_u_classifier, None)
+    await run('(v) r1-5 group with a non-Exception leaf; SDK timeout wording only', case_v_mixed_group, None)
     for mode in ('auto', 'legacy'):
         setup(mode)
         print(f'  client mode: {mode}')
@@ -359,6 +570,12 @@ async def run_all():
             await run('(f) tool-level error keeps its text', case_f_tool_error, mode, server)
             await run('(g) cancel during a call / a reconnect', case_g_cancel, mode, server)
             await run('(h) machine frozen (SIGSTOP) mid-session, then back', case_h_frozen_server, mode, server)
+            await run('(i) r1-1 a failed call leaves a sibling call alone', case_i_sibling_call, mode, server)
+            await run('(j) r1-2 a call while the old session unwinds', case_j_call_while_unwinding, mode, server)
+            await run('(k) r1-3 concurrent reconnects share one connect', case_k_single_flight, mode, server)
+            await run('(l) r1-3 a cancelled connect keeps the other session', case_l_cancelled_connect, mode, server)
+            await run('(m) r1-3 disconnect ends every session', case_m_disconnect_ends_all, mode, server)
+            await run('(n) r1-4 server-sent REQUEST_TIMEOUT keeps text+session', case_n_server_timeout_error, mode, server)
             await run('(d)+(e) killed mid-call, down, back -> works', case_d_e_killed_and_back, mode, server)
         finally:
             server.kill()
