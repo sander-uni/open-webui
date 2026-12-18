@@ -9,6 +9,7 @@ Run: ~/owui-0135-proxytest/bin/python -m pytest -q -p no:cacheprovider fork/term
 import asyncio
 import importlib.util
 import json
+import os
 import sys
 import types
 from pathlib import Path
@@ -491,6 +492,52 @@ def test_cached_file_stops_serving_when_the_player_leaves(tmp_path):
             gone.set()
             await asyncio.wait_for(task, 2)
             assert closed.is_set()
+        finally:
+            await runner.cleanup()
+
+    asyncio.run(go())
+
+
+def test_seeks_leave_no_worker_threads(tmp_path):
+    """A player that leaves while FileResponse reads in an AnyIO worker thread must not strand
+    that worker: the live server held 722 idle threads after two days of video seeking."""
+    import random
+    import threading
+
+    async def go():
+        machine = Machine()
+        runner, base = await start(machine)
+        try:
+            _app, module = load_router(tmp_path, base)
+            f = tmp_path / 'big.bin'
+            f.write_bytes(os.urandom(64 * 1024**2))
+
+            async def one(i):
+                async def send(message):  # a fast client: reads never wait for it
+                    pass
+
+                async def receive():
+                    await asyncio.sleep(random.uniform(0.001, 0.02))
+                    return {'type': 'http.disconnect'}
+
+                start_byte = i * 1024**2 % (60 * 1024**2)
+                scope = {
+                    'type': 'http',
+                    'method': 'GET',
+                    'path': '/',
+                    'headers': [(b'range', f'bytes={start_byte}-'.encode())],
+                    'http_version': '1.1',
+                }
+                closed = asyncio.Event()
+                resp = module._LeasedFileResponse(f, on_close=closed.set, media_type='video/mp4')
+                await asyncio.wait_for(resp(scope, receive, send), 5)
+                assert closed.is_set()
+
+            before = threading.active_count()
+            for round_ in range(20):
+                await asyncio.gather(*(one(round_ * 60 + i) for i in range(60)))
+            # AnyIO's default limiter allows 40 workers; stranded ones come on top of that.
+            assert threading.active_count() - before <= 40, threading.active_count() - before
         finally:
             await runner.cleanup()
 

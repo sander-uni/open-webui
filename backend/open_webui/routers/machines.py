@@ -19,6 +19,7 @@ import posixpath
 from urllib.parse import quote, unquote, urljoin, urlsplit
 
 import aiohttp
+import anyio
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from multidict import CIMultiDict
@@ -818,25 +819,33 @@ class _LeasedFileResponse(FileResponse):
     async def __call__(self, scope, receive, send):
         # FileResponse keeps reading the file after the browser leaves (the server drops the
         # sends), which a seek does all the time: stop serving on the disconnect.
-        async def disconnected():
+        # Cancel through an AnyIO task group, not Task.cancel(): FileResponse reads in AnyIO
+        # worker threads, and an asyncio cancel during such a read strands that worker for good
+        # (one idle thread per unlucky seek: 722 threads after two days of video playback).
+        serve_file = super().__call__
+        error = None
+
+        async def serve():
+            nonlocal error
+            try:
+                await serve_file(scope, receive, send)
+            except Exception as exc:  # raised below, unwrapped from the task group
+                error = exc
+            group.cancel_scope.cancel()
+
+        async def watch():
             while (await receive())['type'] != 'http.disconnect':
                 pass
+            group.cancel_scope.cancel()
 
-        serve = asyncio.ensure_future(super().__call__(scope, receive, send))
-        watch = asyncio.ensure_future(disconnected())
         try:
-            done, _ = await asyncio.wait({serve, watch}, return_when=asyncio.FIRST_COMPLETED)
-            if serve in done:
-                serve.result()
+            async with anyio.create_task_group() as group:
+                group.start_soon(serve)
+                group.start_soon(watch)
         finally:
-            for task in (serve, watch):
-                if not task.done():
-                    task.cancel()
-                    try:
-                        await task
-                    except BaseException:
-                        pass
             self._on_close()
+        if error is not None:
+            raise error
 
 
 @router.api_route('/{server_id}/{path:path}', methods=PROXY_METHODS)
