@@ -494,6 +494,166 @@ async def case_n_server_timeout_error(mode, server):
     await client.disconnect()
 
 
+def count_connects(client):
+    """The start times of every connect attempt a tool call makes on this MCPClient."""
+    attempts, connect = [], client.connect
+
+    async def counted(**kwargs):
+        attempts.append(time.monotonic())
+        return await connect(**kwargs)
+
+    client.connect = counted
+    return attempts
+
+
+class Gate:
+    """A TCP front for the test server: frozen (accepts connections, never answers) until opened, then it forwards
+    every NEW connection to the server; connections accepted while frozen stay unanswered."""
+
+    def __init__(self, target_port):
+        self.target_port, self.open, self.done, self.tcp = target_port, False, asyncio.Event(), None
+
+    async def start(self):
+        self.tcp = await asyncio.start_server(self.handle, '127.0.0.1', 0)
+        self.port = self.tcp.sockets[0].getsockname()[1]
+        return self
+
+    async def handle(self, reader, writer):
+        try:
+            if not self.open:
+                await self.done.wait()
+                return
+            up_reader, up_writer = await asyncio.open_connection('127.0.0.1', self.target_port)
+
+            async def pipe(src, dst):
+                try:
+                    while data := await src.read(65536):
+                        dst.write(data)
+                        await dst.drain()
+                except Exception:  # noqa: BLE001 - either side went away
+                    pass
+                finally:
+                    dst.close()
+
+            await asyncio.gather(pipe(reader, up_writer), pipe(up_reader, writer))
+        finally:
+            writer.close()
+
+    async def stop(self):
+        self.done.set()
+        self.tcp.close()
+
+
+async def case_o_waiters_share_failure(mode):
+    """r2 finding 1: calls that join a running reconnect share THAT attempt's failure (one handshake wait, one
+    connect); a call that starts after it failed makes a fresh attempt."""
+    with socket.socket() as listener:
+        listener.bind(('127.0.0.1', 0))
+        listener.listen(64)
+        client = C.MCPClient(server_name='blender')
+        url = f'http://127.0.0.1:{listener.getsockname()[1]}/mcp'
+        client.connect_kwargs = {'url': url, 'headers': None, 'auth': None, 'tether': None}
+        attempts = count_connects(client)
+        first = time.monotonic()
+        calls = []
+        for i in range(3):
+            call = client.call_tool('ok', {'x': str(i)})
+            calls.append(asyncio.create_task(expect(call, C.MCPServerNotAnswering, 'did not answer the MCP handshake')))
+            await asyncio.sleep(0.2)
+        results = await asyncio.gather(*calls)
+        total = time.monotonic() - first
+        one = results[0][1]  # the first call's own wait = one handshake attempt
+        causes = {id(e.__cause__) for _, _, e in results}
+        print(f'      3 calls: {len(attempts)} connect(s), one attempt {one:.1f} s, all done after {total:.1f} s')
+        assert len(attempts) == 1, f'{len(attempts)} connect attempts for 3 overlapping calls'
+        assert len(causes) == 1, 'the calls did not share one failure'
+        assert total < 1.5 * one, f'3 overlapping calls took {total:.1f} s, one attempt takes {one:.1f} s'
+        # A call that starts after the attempt failed does not get that stale failure: it makes its own attempt.
+        _, elapsed, e = await expect(client.call_tool('ok', {'x': '3'}), C.MCPServerNotAnswering, 'did not answer')
+        assert len(attempts) == 2 and e.__cause__ is not results[0][2].__cause__, len(attempts)
+        assert elapsed > 0.5 * one, f'the fourth call failed after {elapsed:.1f} s (a stale failure?)'
+        await client.disconnect()
+        assert await settle(lambda: not sessions_of(client)), sessions_of(client)
+
+
+async def case_p_cancelled_attempt(mode, server):
+    """r2 finding 1: the caller running the attempt is stopped mid-handshake while another waits: the waiter makes its
+    own attempt (no stale failure, also not an earlier attempt's) and gets its result once the server answers."""
+    gate = await Gate(server.port).start()
+    try:
+        client = C.MCPClient(server_name='blender')
+        url = f'http://127.0.0.1:{gate.port}/mcp'
+        client.connect_kwargs = {'url': url, 'headers': None, 'auth': None, 'tether': None}
+        attempts = count_connects(client)
+        # An earlier attempt failed (its failure is stored for its own waiters only).
+        await expect(client.call_tool('ok', {'x': '0'}), C.MCPServerNotAnswering, 'did not answer the MCP handshake')
+        runner = asyncio.create_task(client.call_tool('ok', {'x': '1'}))
+        await asyncio.sleep(0.2)
+        waiter = asyncio.create_task(client.call_tool('ok', {'x': '2'}))
+        await asyncio.sleep(0.3)
+        assert len(attempts) == 2 and not runner.done() and not waiter.done(), len(attempts)
+        runner.cancel()
+        gate.open = True  # the server answers from now on (no task runs between these two lines)
+        try:
+            await runner
+            raise AssertionError('the cancelled call finished')
+        except asyncio.CancelledError:
+            pass
+        result = await waiter
+        assert result == [{'type': 'text', 'text': 'ok 2'}], result
+        assert len(attempts) == 3, f'{len(attempts)} connect attempts'
+        await ok(client, '3')
+        await client.disconnect()
+        assert await settle(lambda: not sessions_of(client)), sessions_of(client)
+    finally:
+        await gate.stop()
+
+
+async def case_q_replaced_session_owner(mode, server):
+    """r2 finding 2: a call is counted on the session whose client it uses. A runs on S; a second connect() starts
+    (its handshake held, so S's client stays published); B starts on S's client; A settles first: B still gets its
+    result, and disconnect() ends every session."""
+    reached, release, hold = asyncio.Event(), asyncio.Event(), []
+
+    class HeldClient(_original_client):
+        async def __aenter__(self):
+            if hold:
+                reached.set()
+                await release.wait()
+            return await super().__aenter__()
+
+    saved = C.Client
+    C.Client = functools.partial(HeldClient, mode='legacy') if mode == 'legacy' else HeldClient
+    try:
+        client = C.MCPClient(server_name='blender')
+        await client.connect(url=server.url)
+        s, s_client = client.session_task, client.client
+        a = asyncio.create_task(client.call_tool('slow', {'seconds': 0.8}))
+        await asyncio.sleep(0.1)
+        hold.append(True)
+        second = asyncio.create_task(client.connect(url=server.url))
+        await asyncio.wait_for(reached.wait(), 5)
+        assert client.session_task is not s and client.client is s_client, 'the second connect did not start'
+        b = asyncio.create_task(client.call_tool('slow', {'seconds': 1.5}))
+        await asyncio.sleep(0.1)
+        result = await a
+        assert result == [{'type': 'text', 'text': 'slow 0.8'}], result
+        assert not b.done(), 'B ended before A settled: the calls did not overlap'
+        await asyncio.sleep(0.1)  # S would be ending now if B were not counted on it
+        assert not s.done(), 'S was ended with B in flight on it'
+        release.set()
+        await second
+        result = await b
+        assert result == [{'type': 'text', 'text': 'slow 1.5'}], result
+        await ok(client, '1')
+        assert await settle(s.done), 'S still alive after its last call settled and it was replaced'
+        await client.disconnect()
+        assert await settle(lambda: not sessions_of(client)), f'{len(sessions_of(client))} session tasks alive'
+    finally:
+        release.set()
+        C.Client = saved
+
+
 async def case_v_mixed_group(mode):
     """r1 finding 5: a group with a non-Exception leaf is never a transport failure."""
     for leaf in (asyncio.CancelledError(), KeyboardInterrupt(), SystemExit(0)):
@@ -576,6 +736,9 @@ async def run_all():
             await run('(l) r1-3 a cancelled connect keeps the other session', case_l_cancelled_connect, mode, server)
             await run('(m) r1-3 disconnect ends every session', case_m_disconnect_ends_all, mode, server)
             await run('(n) r1-4 server-sent REQUEST_TIMEOUT keeps text+session', case_n_server_timeout_error, mode, server)
+            await run('(o) r2-1 waiters share the running attempt\'s failure', case_o_waiters_share_failure, mode)
+            await run('(p) r2-1 a cancelled attempt: the waiter tries again', case_p_cancelled_attempt, mode, server)
+            await run('(q) r2-2 a call counts on its own session', case_q_replaced_session_owner, mode, server)
             await run('(d)+(e) killed mid-call, down, back -> works', case_d_e_killed_and_back, mode, server)
         finally:
             server.kill()

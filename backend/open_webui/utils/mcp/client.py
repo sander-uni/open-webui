@@ -204,15 +204,17 @@ class OAuthTokenAuth(httpx2.Auth):
 class MCPClient:
     def __init__(self, event_caller=None, server_name=''):
         self.client: Optional[Client] = None
-        self.session_task: Optional[asyncio.Task] = None
+        self.session_task: Optional[asyncio.Task] = None  # the latest connect's session (its handshake may still run)
         self.connect_kwargs: Optional[dict] = None
         self.event_caller = event_caller
         self.server_name = server_name
         self.instructions: Optional[str] = None
         self.tool_definitions: dict[str, dict] = {}
         # Fork: every session task still alive (a retired one ends once its calls in flight have settled, or at
-        # disconnect()), the tool calls in flight per session task, and the single-flight reconnect.
+        # disconnect()), the session task that owns self.client (set and cleared with it), the tool calls in flight
+        # per session task, and the single-flight reconnect (the attempt number advances when an attempt is over).
         self._sessions: set[asyncio.Task] = set()
+        self._client_task: Optional[asyncio.Task] = None
         self._calls: dict[Optional[asyncio.Task], int] = {}
         self._connect_lock = asyncio.Lock()
         self._connect_attempt = 0
@@ -308,13 +310,13 @@ class MCPClient:
                         # Fork: only the current session is published, and it is unpublished before Client.__aexit__
                         # closes it, so no call ever picks up a dying session.
                         if self.session_task is asyncio.current_task():
-                            self.client = client
+                            self.client, self._client_task = client, self.session_task
                         self.instructions = client.instructions
                         connected.set_result(None)
                         await asyncio.sleep(math.inf)
                     finally:
                         if self.client is client:
-                            self.client = None
+                            self.client = self._client_task = None
         except Exception as e:
             if connected.done():
                 log.exception("Lost connection to MCP server '%s'", self.server_name)
@@ -366,7 +368,8 @@ class MCPClient:
                 if error is None:
                     raise
                 raise error from e
-        client, session_task = self.client, self.session_task
+        # Fork: the call is counted on the session that owns the client it uses (a newer connect may be running).
+        client, session_task = self.client, self._client_task
         if not client:
             raise RuntimeError('MCP client is not connected.')
 
@@ -449,25 +452,29 @@ class MCPClient:
             if self.client or not self.connect_kwargs:
                 return
             if attempt != self._connect_attempt and self._connect_error is not None:
-                raise self._connect_error  # the connect this call waited for failed
-            self._connect_attempt += 1
+                raise self._connect_error  # the connect that ran while this call waited failed
             self._connect_error = None
             try:
                 await self.connect(**self.connect_kwargs)
             except Exception as e:
-                self._connect_error = e
+                self._connect_error = e  # for the calls that arrived during this attempt (a cancelled one leaves None)
                 raise
+            finally:
+                self._connect_attempt += 1
 
     def retire_session(self, session_task: Optional[asyncio.Task]):
         """Fork: new calls connect again, keeping connect_kwargs; the session itself ends in the background once
         no call is in flight on it (its other calls keep running)."""
+        if self._client_task is session_task:
+            self.client = self._client_task = None
         if self.session_task is session_task:
             self.session_task = None
-            self.client = None
         self._end_if_retired(session_task)
 
     def _end_if_retired(self, session_task: Optional[asyncio.Task]):
-        if session_task is None or session_task is self.session_task or self._calls.get(session_task):
+        if session_task is None or self._calls.get(session_task):
+            return
+        if session_task is self.session_task or session_task is self._client_task:
             return
         _end_in_background(session_task)
 
@@ -612,7 +619,9 @@ class MCPClient:
         # Prevent double-close from concurrent callers
         if self.session_task is session_task:
             self.session_task = None
-            self.client = None
+            self.client = self._client_task = None
+        elif self._client_task is session_task:
+            self.client = self._client_task = None
         session_task.cancel()
 
         try:
