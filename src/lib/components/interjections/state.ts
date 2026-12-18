@@ -398,26 +398,12 @@ export const syncInterjections = async (chatId: string, history: any) => {
 	for (const [messageId, items] of byReply) settle(chatId, messageId, items);
 };
 
-/** fork audit r6 (Sol): messages put back into the input box stay held here (and on the server) until the owner
- * sends in that chat: the saved draft keeps no images and no long text, so a chat switch could lose them. */
-const held: Record<string, PendingInterjection[]> = {};
-
-/** The input box takes them; they stay held until something is sent in that chat. */
+/** The input box takes them; the server forgets the ones it kept. */
 export const takeReturned = (chatId: string): PendingInterjection[] => {
 	const items = get(returnedInterjections)[chatId] ?? [];
 	if (!items.length) return items;
 	for (const item of items) remember(item.id);
 	returnedInterjections.update((all) => ({ ...all, [chatId]: [] }));
-	const ids = new Set(items.map((i) => i.id));
-	held[chatId] = [...(held[chatId] ?? []).filter((h) => !ids.has(h.id)), ...items];
-	return items;
-};
-
-/** The owner sent in this chat: what was put back is theirs now; the server forgets the ones it kept. */
-export const returnedSent = (chatId: string) => {
-	const items = held[chatId] ?? [];
-	if (!items.length) return;
-	delete held[chatId];
 	const byMessage = new Map<string, string[]>();
 	for (const item of items) {
 		if (item.serverHeld && item.messageId) {
@@ -427,15 +413,5 @@ export const returnedSent = (chatId: string) => {
 	for (const [messageId, ids] of byMessage) {
 		ackReturnedInterjections(localStorage.token, chatId, messageId, ids).catch(() => {});
 	}
-};
-
-/** The input box shows this chat again: offer what is still held (the input box skips what it already has). */
-export const offerHeldAgain = (chatId: string) => {
-	const items = (held[chatId] ?? []).map((i) => ({ ...i, reason: undefined })); // no second 'not delivered' notice
-	if (!items.length) return;
-	returnedInterjections.update((all) => {
-		const have = new Set((all[chatId] ?? []).map((i) => i.id));
-		const fresh = items.filter((i) => !have.has(i.id));
-		return fresh.length ? { ...all, [chatId]: [...(all[chatId] ?? []), ...fresh] } : all;
-	});
+	return items;
 };

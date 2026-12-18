@@ -2,7 +2,6 @@
 	import {
 		acceptsInterjections,
 		keepUnsent,
-		returnedSent,
 		sendInterjection,
 		syncInterjections,
 		trackInterjections
@@ -6904,7 +6903,6 @@
 										}}
 										on:submit={async (e) => {
 											clearDraft(getDraftChatId());
-											if ($chatId) returnedSent($chatId); // fork audit r6: what was put back is sent
 											if (e.detail || files.length > 0) {
 												await tick();
 
@@ -7044,7 +7042,6 @@
 										}}
 										on:submit={async (e) => {
 											clearDraft(getDraftChatId());
-											if ($chatId) returnedSent($chatId); // fork audit r6: what was put back is sent
 											if (e.detail || files.length > 0) {
 												await tick();
 												submitHandler(withSelectedText(e.detail));
@@ -7122,7 +7119,6 @@
 									}}
 									on:submit={async (e) => {
 										clearDraft(getDraftChatId());
-										if ($chatId) returnedSent($chatId); // fork audit r6: what was put back is sent
 										if (e.detail || files.length > 0) {
 											await tick();
 											submitHandler(withSelectedText(e.detail));

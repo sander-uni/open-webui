@@ -6,7 +6,6 @@
 	import {
 		pendingInterjections,
 		returnedInterjections,
-		offerHeldAgain,
 		takeReturned,
 		withdrawInterjection,
 		type PendingInterjection
@@ -40,12 +39,6 @@
 			toast.info(next);
 		}
 	};
-	// fork audit r6 (Sol): back in a chat, what was put back and not sent yet is offered again (a draft may have lost it)
-	let offeredFor = '';
-	$: if (ready && chatId && chatId !== offeredFor) {
-		offeredFor = chatId;
-		offerHeldAgain(chatId);
-	}
 	// fork on 0.13.5 (merge review): also when this input box switches to a chat that has some waiting
 	$: if (ready && chatId && ($returnedInterjections[chatId] ?? []).length) queueMicrotask(restore);
 
