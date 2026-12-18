@@ -654,6 +654,33 @@ async def case_q_replaced_session_owner(mode, server):
         C.Client = saved
 
 
+async def case_r_failed_replacement_connect(mode, server):
+    """r3 finding 1: a second connect() that fails closes only its own session: S1 stays the published one, a call
+    runs on S1 without a reconnect, and disconnect() unpublishes S1 at once and ends every session."""
+    with socket.socket() as listener:
+        listener.bind(('127.0.0.1', 0))
+        listener.listen(64)
+        client = C.MCPClient(server_name='blender')
+        await client.connect(url=server.url)
+        s1, s1_client = client.session_task, client.client
+        assert s1_client is not None and client._client_task is s1
+        try:
+            await client.connect(url=f'http://127.0.0.1:{listener.getsockname()[1]}/mcp')  # never answers
+            raise AssertionError('the second connect succeeded')
+        except Exception as e:  # noqa: BLE001 - chat-start wording is unchanged, only the bookkeeping is tested
+            assert not isinstance(e, AssertionError), e
+        assert client.client is s1_client and client._client_task is s1, 'the failed connect unpublished S1'
+        assert not s1.done(), 'S1 was ended'
+        attempts = count_connects(client)
+        await ok(client, '1')
+        assert client._client_task is s1 and client.client is s1_client, 'the call did not run on S1'
+        assert not attempts, f'{len(attempts)} connect attempts (a needless reconnect)'
+        assert not s1.done(), 'S1 was ended after the call settled'
+        await client.disconnect()
+        assert client.client is None and client._client_task is None, 'disconnect() left a client published'
+        assert await settle(lambda: not sessions_of(client)), f'{len(sessions_of(client))} session tasks alive'
+
+
 async def case_v_mixed_group(mode):
     """r1 finding 5: a group with a non-Exception leaf is never a transport failure."""
     for leaf in (asyncio.CancelledError(), KeyboardInterrupt(), SystemExit(0)):
@@ -739,6 +766,7 @@ async def run_all():
             await run('(o) r2-1 waiters share the running attempt\'s failure', case_o_waiters_share_failure, mode)
             await run('(p) r2-1 a cancelled attempt: the waiter tries again', case_p_cancelled_attempt, mode, server)
             await run('(q) r2-2 a call counts on its own session', case_q_replaced_session_owner, mode, server)
+            await run('(r) r3-1 a failed second connect keeps S1 published', case_r_failed_replacement_connect, mode, server)
             await run('(d)+(e) killed mid-call, down, back -> works', case_d_e_killed_and_back, mode, server)
         finally:
             server.kill()

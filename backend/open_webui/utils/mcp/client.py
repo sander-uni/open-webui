@@ -604,6 +604,8 @@ class MCPClient:
         client that was never connected is safe.
         """
         self.connect_kwargs = None
+        # Fork: unpublish first, so no cancelled session's client stays published.
+        self.client = self._client_task = None
         # Fork: retired and replaced sessions end too, in the background (a frozen server must not hold the turn).
         for session_task in list(self._sessions):
             if session_task is not self.session_task:
@@ -617,11 +619,11 @@ class MCPClient:
             return
 
         # Prevent double-close from concurrent callers
+        # Fork: the client is cleared only by the session that owns it (as in retire_session).
+        if self._client_task is session_task:
+            self.client = self._client_task = None
         if self.session_task is session_task:
             self.session_task = None
-            self.client = self._client_task = None
-        elif self._client_task is session_task:
-            self.client = self._client_task = None
         session_task.cancel()
 
         try:
