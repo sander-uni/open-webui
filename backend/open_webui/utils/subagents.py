@@ -16,7 +16,7 @@ from open_webui.models.chats import ChatForm, Chats
 from open_webui.models.config import Config
 from open_webui.models.auths import Auths
 from open_webui.models.users import UserModel, Users
-from open_webui.tasks import create_task, has_active_tasks, list_task_ids_by_item_id
+from open_webui.tasks import cleanup_task, create_task, has_active_tasks, list_task_ids_by_item_id
 from open_webui.utils.auth import VERIFIED_USER_ROLES, create_token
 from open_webui.utils.chat_id import is_saved_chat_id
 from open_webui.utils.json_codec import JSONCodec
@@ -789,6 +789,20 @@ async def _wait_ending(redis, ending: dict, timeout: float = 10.0) -> None:
             await asyncio.sleep(0.1)
 
 
+async def stop_subagent(chat_id: str, user_id: str, stop_own):
+    """fork (audit r2): a sub-agent's own Stop (its thread card, the status list). Its waiting follow-ups and
+    messages are dropped and no follow-up joins it any more, else the stopped reply's end answered them and the
+    sub-agent ran on with no slot and no report. Its own sub-agents keep running, as before."""
+    async with _follow_lock(chat_id):
+        _child_waiters.pop(chat_id, None)
+    try:
+        if await _drop_waiting(chat_id, user_id):
+            await _reload_pages([chat_id], user_id)
+    except Exception:
+        log.exception('Failed to drop the waiting messages of chat %s', chat_id)
+    return await stop_own()
+
+
 async def stop_tree(redis, chat_id: str, user_id: str, stop_own):
     """fork (stop the whole tree): the Stop button in a chat. Its waiting reports are dropped, its own tasks stop
     (stop_own(), as before: the owner's queued messages still go), then every sub-agent below it (each runs as a task
@@ -1122,6 +1136,24 @@ async def _lead_run(request: Request, metadata: dict, user_id: str, parent_chat_
     }
 
 
+# fork (audit r2): a reply left unfinished by a stopped stack predates this process; one saved since is alive
+# (its task registers a moment after the reply is saved).
+_PROCESS_STARTED = time.time()
+
+
+async def _emit_idle(user_id: str, chat_id: str, message_id: str | None = None) -> None:
+    """fork: tell open pages a chat stopped working (sidebar, its page), when the task that ends is not the reply."""
+    try:
+        from open_webui.socket.main import sio
+
+        event = {'chat_id': chat_id, 'data': {'type': 'chat:active', 'data': {'active': False}}}
+        if message_id:
+            event['message_id'] = message_id
+        await sio.emit('events', event, room=f'user:{user_id}')
+    except Exception:
+        pass
+
+
 def _release_on_end(task: asyncio.Task, chat_id: str, run_id: str, started: dict, follow_up: bool) -> None:
     """fork: a run stopped before its first step never runs its own cleanup: give its waiter entry back (else a
     later follow-up would join a run that is gone) and, for a follow-up run, let its card know it was stopped."""
@@ -1284,8 +1316,8 @@ async def continue_subagent(
             while await _other_tasks(request, child_id, continuation_id):
                 await asyncio.sleep(1)
             current = await Chats.get_chat_by_id(child_id)
-            # fork: a reply left unfinished with nothing running (the stack stopped mid-turn) would take the
-            # follow-up under it and never answer it (this run counts as active): mark it stopped first.
+            # fork: a reply the stack left unfinished (saved before this process started, nothing running) would
+            # take the follow-up under it and never answer it (this run counts as active): mark it stopped first.
             # A reply paused on a tool approval stays: the owner's decision continues it.
             last_id = current.current_message_id if current else None
             last = await Chats.get_message_by_id_and_message_id(child_id, last_id) if last_id else None
@@ -1293,6 +1325,7 @@ async def continue_subagent(
                 last
                 and last.get('role') == 'assistant'
                 and last.get('done') is False
+                and (last.get('timestamp') or 0) < int(_PROCESS_STARTED)
                 and not has_pending_tool_approval(last.get('output'))
             ):
                 await Chats.upsert_message_to_chat_by_id_and_message_id(
@@ -1339,16 +1372,19 @@ async def continue_subagent(
                 )
             except Exception:
                 pass
-            # fork: the turns this run started ended while it still counted as active, so none of them told the
-            # chat it is idle (a first run does the same in run_reserved).
+            # fork: the turns this run started end while it counts as active, so they stay quiet about the chat
+            # going idle. Leave the chat's tasks first: a turn still ending (title, filters) then says it itself;
+            # else this run does, and answers what was sent to the chat meanwhile (not after a Stop).
             try:
-                if not await _other_tasks(request, child_id, continuation_id):
-                    idle = {'chat_id': child_id, 'data': {'type': 'chat:active', 'data': {'active': False}}}
-                    if reply_id:
-                        idle['message_id'] = await _current_reply_id(child_id, reply_id)
-                    await sio.emit('events', idle, room=f'user:{user.id}')
+                await cleanup_task(request.app.state.redis, continuation_id, child_id)
+                if not await has_active_tasks(request.app.state.redis, child_id):
+                    await _emit_idle(user.id, child_id, await _current_reply_id(child_id, reply_id) if reply_id else None)
+                    if not cancelled:
+                        await process_pending_internal_messages(request, child_id, user.id, run)
+            except asyncio.CancelledError:
+                raise
             except Exception:
-                pass
+                log.exception('Failed to end follow-up run %s of chat %s', continuation_id, child_id)
 
         if parent_chat_id in _tree_stops:  # fork (stop the whole tree): the owner stopped the work; nobody is told
             if cancelled:
@@ -1808,6 +1844,7 @@ async def delegate(
                 await Chats.upsert_message_to_chat_by_id_and_message_id(
                     chat_id, assistant_message_id, {'done': True, 'error': {'content': 'Sub-agent cancelled.'}}
                 )
+                await _emit_idle(user.id, chat_id, assistant_message_id)  # no reply ran to say it
         except Exception as exc:
             result = {'status': 'error', 'summary': '', 'error': str(exc)}
         finally:

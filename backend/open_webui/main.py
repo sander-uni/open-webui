@@ -2395,6 +2395,11 @@ async def stop_tasks_by_chat_id_endpoint(
         from open_webui.utils.subagents import stop_tree
 
         result = await stop_tree(request.app.state.redis, chat_id, user.id, stop_own)
+    elif not socket_id and (getattr(chat, 'meta', None) or {}).get('type') == 'subagent':
+        # fork (audit r2): a sub-agent's own Stop: what waits for it goes too, so nothing restarts it
+        from open_webui.utils.subagents import stop_subagent
+
+        result = await stop_subagent(chat_id, user.id, stop_own)
     else:
         result = await stop_own()
 

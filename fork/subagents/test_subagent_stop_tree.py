@@ -184,3 +184,19 @@ def test_a_reply_started_during_the_walk_is_stopped_too(monkeypatch):
     asyncio.run(sa.stop_tree(None, LEAD, 'u1', stop_own))
     assert sorted(e[1] for e in log if e[0] == 'stop') == ['deleg_a', 'reply_a']
 
+
+
+def test_a_sub_agents_own_stop_drops_what_waits_for_it(monkeypatch):
+    """Fork audit r2 (Gemini 2): Stop on a sub-agent's card: its waiting follow-ups go first and none joins, else the
+    stopped reply's end answered them and it ran on without a slot or report. Its own sub-agents are not stopped."""
+    log = tree_world(monkeypatch, {GRAND: ['deleg_g']})
+    sa._child_waiters[A] = 'deleg_a'
+
+    async def stop_own():
+        log.append(('own', A in sa._child_waiters))
+        return {'status': True, 'message': 'stopped'}
+
+    result = asyncio.run(sa.stop_subagent(A, 'u1', stop_own))
+    assert result == {'status': True, 'message': 'stopped'}
+    assert log == [('drop', A), ('reload', [A]), ('own', False)]
+    assert A not in sa._child_waiters and not sa._tree_stops
