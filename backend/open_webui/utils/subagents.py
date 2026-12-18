@@ -975,14 +975,28 @@ async def _wait_for_child(
     fork: a follow-up that came in after its last reply is answered in this run too (started here when nothing else
     picks it up), and the chat stops counting as waited on in the same step that finds nothing left to answer."""
     first_reply_id = reply_id  # fork: a follow-up may wait under any reply of this run, from here to the newest
+    dead_since = None  # fork (audit redesign): when the unfinished reply was first seen with nothing at work
     while True:
         child = await Chats.get_chat_by_id(chat_id)
         reply_id = child.current_message_id if child else reply_id
         message = await Chats.get_message_by_id_and_message_id(chat_id, reply_id)
         if message and message.get('done') is False:
+            paused = has_pending_tool_approval(message.get('output'))
             # An automation has no one to approve a paused tool call.
-            if automation and has_pending_tool_approval(message.get('output')):
+            if automation and paused:
                 return message
+            if paused or await _other_tasks(request, chat_id, own_task_id):
+                dead_since = None
+            elif dead_since is None:
+                dead_since = time.monotonic()
+            elif time.monotonic() - dead_since >= _DEAD_REPLY_SECONDS:
+                # a dead reply: marked stopped, so what waits under it is answered below like after any reply
+                log.warning('Sub-agent chat %s: reply %s never finished; marked interrupted', chat_id, reply_id)
+                await Chats.upsert_message_to_chat_by_id_and_message_id(
+                    chat_id, reply_id, {'done': True, 'error': {'content': 'Interrupted: this reply never finished.'}}
+                )
+                dead_since = None
+                continue
             await asyncio.sleep(1)
             continue
         async with _follow_lock(chat_id):
@@ -1136,9 +1150,9 @@ async def _lead_run(request: Request, metadata: dict, user_id: str, parent_chat_
     }
 
 
-# fork (audit r2): a reply left unfinished by a stopped stack predates this process; one saved since is alive
-# (its task registers a moment after the reply is saved).
-_PROCESS_STARTED = time.time()
+# fork (audit redesign): a reply still unfinished with nothing at work in its chat for this long is dead (the stack
+# stopped mid-turn, a crash, a Stop at an unlucky moment); a live reply's task registers within moments.
+_DEAD_REPLY_SECONDS = 30
 
 
 async def _emit_idle(user_id: str, chat_id: str, message_id: str | None = None) -> None:
@@ -1152,6 +1166,34 @@ async def _emit_idle(user_id: str, chat_id: str, message_id: str | None = None) 
         await sio.emit('events', event, room=f'user:{user_id}')
     except Exception:
         pass
+
+
+def _end_run_when_done(task: asyncio.Task, request: Request, user_id: str, chat_id: str, run_id: str, get_run) -> None:
+    """fork (audit redesign): the one place a sub-agent run's end is handled, once it fully ended (its report too). It
+    leaves its chat's tasks; with nothing else at work there it says the chat is idle and, when it completed and no
+    whole-tree Stop is under way, answers what was sent to the chat meanwhile. Leaving and asking have no await between
+    them without Redis (as a reply's own end in main.py), so whichever ends last says it."""
+
+    def done(finished: asyncio.Task) -> None:
+        result = finished.result() if not finished.cancelled() and finished.exception() is None else None
+        # only a run that completed answers more: not a stopped, failed or waiting one
+        answer = isinstance(result, dict) and result.get('status') == 'completed' and chat_id not in _tree_stops
+        asyncio.ensure_future(_end_run(request, user_id, chat_id, run_id, get_run() if answer else None))
+
+    task.add_done_callback(done)
+
+
+async def _end_run(request: Request, user_id: str, chat_id: str, run_id: str, run: dict | None) -> None:
+    try:
+        chat = await Chats.get_chat_by_id(chat_id)
+        await cleanup_task(request.app.state.redis, run_id, chat_id)
+        if await has_active_tasks(request.app.state.redis, chat_id):
+            return  # what still works there ends later and says it
+        await _emit_idle(user_id, chat_id, chat.current_message_id if chat else None)
+        if run is not None:
+            await process_pending_internal_messages(request, chat_id, user_id, run)
+    except Exception:
+        log.exception('Failed to end sub-agent run %s of chat %s', run_id, chat_id)
 
 
 def _release_on_end(task: asyncio.Task, chat_id: str, run_id: str, started: dict, follow_up: bool) -> None:
@@ -1316,21 +1358,6 @@ async def continue_subagent(
             while await _other_tasks(request, child_id, continuation_id):
                 await asyncio.sleep(1)
             current = await Chats.get_chat_by_id(child_id)
-            # fork: a reply the stack left unfinished (saved before this process started, nothing running) would
-            # take the follow-up under it and never answer it (this run counts as active): mark it stopped first.
-            # A reply paused on a tool approval stays: the owner's decision continues it.
-            last_id = current.current_message_id if current else None
-            last = await Chats.get_message_by_id_and_message_id(child_id, last_id) if last_id else None
-            if (
-                last
-                and last.get('role') == 'assistant'
-                and last.get('done') is False
-                and (last.get('timestamp') or 0) < int(_PROCESS_STARTED)
-                and not has_pending_tool_approval(last.get('output'))
-            ):
-                await Chats.upsert_message_to_chat_by_id_and_message_id(
-                    child_id, last_id, {'done': True, 'error': {'content': 'Interrupted: this reply never finished.'}}
-                )
             reply_id = await insert_internal_message(
                 request,
                 user,
@@ -1372,19 +1399,6 @@ async def continue_subagent(
                 )
             except Exception:
                 pass
-            # fork: the turns this run started end while it counts as active, so they stay quiet about the chat
-            # going idle. Leave the chat's tasks first: a turn still ending (title, filters) then says it itself;
-            # else this run does, and answers what was sent to the chat meanwhile (not after a Stop).
-            try:
-                await cleanup_task(request.app.state.redis, continuation_id, child_id)
-                if not await has_active_tasks(request.app.state.redis, child_id):
-                    await _emit_idle(user.id, child_id, await _current_reply_id(child_id, reply_id) if reply_id else None)
-                    if not cancelled:
-                        await process_pending_internal_messages(request, child_id, user.id, run)
-            except asyncio.CancelledError:
-                raise
-            except Exception:
-                log.exception('Failed to end follow-up run %s of chat %s', continuation_id, child_id)
 
         if parent_chat_id in _tree_stops:  # fork (stop the whole tree): the owner stopped the work; nobody is told
             if cancelled:
@@ -1443,6 +1457,7 @@ async def continue_subagent(
                     task_id=continuation_id,
                 )
                 _release_on_end(run_task, child_id, continuation_id, started, follow_up=True)
+                _end_run_when_done(run_task, request, user.id, child_id, continuation_id, lambda: run)
             except Exception as exc:
                 _child_waiters.pop(child_id, None)
                 _recent_dispatch.pop(continuation_id, None)
@@ -1718,6 +1733,8 @@ async def delegate(
         prefix = 'background ' if background else ''
         return f'Error: failed to create {prefix}sub-agent: {exc}'
 
+    ends: dict = {}  # fork (audit redesign): the run's settings, once it has them
+
     async def run_reserved() -> dict:
         from open_webui.socket.main import sio
 
@@ -1762,6 +1779,7 @@ async def delegate(
                     'chat_variables': chat_context.get('chat_variables'),
                 },
             }
+            ends['run'] = child_run  # what the end of the run answers waiting messages with
             await request.app.state.CHAT_COMPLETION_HANDLER(child_request, form_data, user=user)
             # fork: the newest reply, with every follow-up sent meanwhile answered
             message = await _wait_for_child(
@@ -1796,16 +1814,7 @@ async def delegate(
                 await _leave_background(delegation_id, chat_id)
             elif foreground_semaphore:
                 foreground_semaphore.release()
-            # The reply ends while this task still counts as active, so it doesn't tell the chat itself.
-            await sio.emit(
-                'events',
-                {
-                    'chat_id': chat_id,
-                    'message_id': assistant_message_id,
-                    'data': {'type': 'chat:active', 'data': {'active': False}},
-                },
-                room=f'user:{user.id}',
-            )
+            # (the chat's idle is said by the end-of-run owner, _end_run_when_done, once nothing works there)
 
     async def run_background() -> dict:
         started_at = time.time()
@@ -1844,7 +1853,6 @@ async def delegate(
                 await Chats.upsert_message_to_chat_by_id_and_message_id(
                     chat_id, assistant_message_id, {'done': True, 'error': {'content': 'Sub-agent cancelled.'}}
                 )
-                await _emit_idle(user.id, chat_id, assistant_message_id)  # no reply ran to say it
         except Exception as exc:
             result = {'status': 'error', 'summary': '', 'error': str(exc)}
         finally:
@@ -1879,6 +1887,7 @@ async def delegate(
                 task_id=delegation_id,
             )
             _release_on_end(child_task, chat_id, delegation_id, {}, follow_up=False)
+            _end_run_when_done(child_task, request, user.id, chat_id, delegation_id, lambda: ends.get('run'))
     except Exception as exc:
         _child_waiters.pop(chat_id, None)
         if background:
