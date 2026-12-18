@@ -544,6 +544,45 @@ def test_seeks_leave_no_worker_threads(tmp_path):
     asyncio.run(go())
 
 
+@pytest.mark.parametrize('fail', ['send', 'receive', 'send_cancelled'])
+def test_cached_file_errors_are_raised_bare_and_close_once(tmp_path, fail):
+    async def go():
+        machine = Machine()
+        runner, base = await start(machine)
+        try:
+            _app, module = load_router(tmp_path, base)
+            f = tmp_path / 'big.bin'
+            f.write_bytes(b'x' * (4 * 1024**2))
+            closes = []
+            resp = module._LeasedFileResponse(f, on_close=lambda: closes.append(1), media_type='video/mp4')
+
+            async def send(message):
+                if fail == 'send' and message['type'] == 'http.response.body':
+                    raise OSError('send broke')
+                if fail == 'send_cancelled' and message['type'] == 'http.response.body':
+                    raise asyncio.CancelledError()  # not from any cancel scope
+                await asyncio.sleep(0)
+
+            async def receive():
+                if fail == 'receive':
+                    raise ValueError('receive broke')
+                await asyncio.Event().wait()  # the client never leaves
+
+            scope = {'type': 'http', 'method': 'GET', 'path': '/', 'headers': [], 'http_version': '1.1'}
+            if fail == 'send_cancelled':
+                # the watcher must not keep the response (and the lease) open
+                await asyncio.wait_for(resp(scope, receive, send), 2)
+            else:
+                expected = ValueError if fail == 'receive' else OSError
+                with pytest.raises(expected):
+                    await asyncio.wait_for(resp(scope, receive, send), 2)
+            assert closes == [1]
+        finally:
+            await runner.cleanup()
+
+    asyncio.run(go())
+
+
 def test_cancelled_waits_leave_no_tasks(tmp_path):
     async def go():
         machine = Machine()

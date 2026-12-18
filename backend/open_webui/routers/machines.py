@@ -831,12 +831,19 @@ class _LeasedFileResponse(FileResponse):
                 await serve_file(scope, receive, send)
             except Exception as exc:  # raised below, unwrapped from the task group
                 error = exc
-            group.cancel_scope.cancel()
+            finally:  # however serving ends, the watcher stops (and the lease is released)
+                group.cancel_scope.cancel()
 
         async def watch():
-            while (await receive())['type'] != 'http.disconnect':
-                pass
-            group.cancel_scope.cancel()
+            nonlocal error
+            try:
+                while (await receive())['type'] != 'http.disconnect':
+                    pass
+            except Exception as exc:  # serving's own error, if any, wins
+                if error is None:
+                    error = exc
+            finally:
+                group.cancel_scope.cancel()
 
         try:
             async with anyio.create_task_group() as group:
