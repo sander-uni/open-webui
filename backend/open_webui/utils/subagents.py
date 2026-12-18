@@ -1284,6 +1284,20 @@ async def continue_subagent(
             while await _other_tasks(request, child_id, continuation_id):
                 await asyncio.sleep(1)
             current = await Chats.get_chat_by_id(child_id)
+            # fork: a reply left unfinished with nothing running (the stack stopped mid-turn) would take the
+            # follow-up under it and never answer it (this run counts as active): mark it stopped first.
+            # A reply paused on a tool approval stays: the owner's decision continues it.
+            last_id = current.current_message_id if current else None
+            last = await Chats.get_message_by_id_and_message_id(child_id, last_id) if last_id else None
+            if (
+                last
+                and last.get('role') == 'assistant'
+                and last.get('done') is False
+                and not has_pending_tool_approval(last.get('output'))
+            ):
+                await Chats.upsert_message_to_chat_by_id_and_message_id(
+                    child_id, last_id, {'done': True, 'error': {'content': 'Interrupted: this reply never finished.'}}
+                )
             reply_id = await insert_internal_message(
                 request,
                 user,
@@ -1323,6 +1337,16 @@ async def continue_subagent(
                     {'chat_id': parent_chat_id, 'data': {'type': 'chat:children'}},
                     room=f'user:{user.id}',
                 )
+            except Exception:
+                pass
+            # fork: the turns this run started ended while it still counted as active, so none of them told the
+            # chat it is idle (a first run does the same in run_reserved).
+            try:
+                if not await _other_tasks(request, child_id, continuation_id):
+                    idle = {'chat_id': child_id, 'data': {'type': 'chat:active', 'data': {'active': False}}}
+                    if reply_id:
+                        idle['message_id'] = await _current_reply_id(child_id, reply_id)
+                    await sio.emit('events', idle, room=f'user:{user.id}')
             except Exception:
                 pass
 

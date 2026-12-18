@@ -494,3 +494,94 @@ def test_a_follow_up_stopped_while_queued_is_recorded_for_its_card(world, monkey
     result = asyncio.run(scenario(0))  # stopped before its first step: its own cleanup never runs
     assert outcomes == [(CHILD, result['delegation_id'], {'state': 'stopped'})]
     assert CHILD not in sa._child_waiters  # a later follow-up starts a new run instead of joining a gone one
+
+
+def _record_emits(monkeypatch):
+    emitted = []
+
+    async def emit(_event, data, **_kwargs):
+        emitted.append(data)
+
+    monkeypatch.setitem(sys.modules, 'open_webui.socket.main', SimpleNamespace(sio=SimpleNamespace(emit=emit)))
+    return emitted
+
+
+def test_a_follow_up_run_tells_the_sub_agent_chat_it_is_idle(world, monkeypatch):
+    """Fork audit r1 (Gemini 1): its turns end while the run still counts as active, so the run says it."""
+    emitted = _record_emits(monkeypatch)
+
+    async def scenario():
+        await call()
+        await settle(world)
+
+    asyncio.run(scenario())
+    idle = [e for e in emitted if e.get('chat_id') == CHILD and e['data'] == {'type': 'chat:active', 'data': {'active': False}}]
+    assert idle and idle[-1].get('message_id') == 'r2'
+
+
+def test_a_follow_up_run_leaves_idle_to_a_reply_still_running(world, monkeypatch):
+    """The owner's own reply in the sub-agent chat still works: no idle from the run."""
+    emitted = _record_emits(monkeypatch)
+    real_other = sa._other_tasks
+
+    async def other(request, chat_id, own_task_id):
+        if any(e.get('data', {}).get('type') == 'chat:children' for e in emitted) and world.processed:
+            return True  # in the run's last step a reply the owner started is at work
+        return await real_other(request, chat_id, own_task_id)
+
+    monkeypatch.setattr(sa, '_other_tasks', other)
+
+    async def scenario():
+        await call()
+        await settle(world)
+
+    asyncio.run(scenario())
+    assert not [e for e in emitted if e.get('chat_id') == CHILD and e['data'].get('type') == 'chat:active']
+
+
+def test_a_follow_up_marks_an_unfinished_reply_stopped_first(world, monkeypatch):
+    """Fork audit r1 (Gemini 2): a reply the stack left unfinished would take the follow-up and never answer it."""
+    order = []
+    world.messages['r1'] = reply('r1', None, done=False, content='half')
+
+    async def upsert(chat_id, message_id, data):
+        order.append(('marked', chat_id, message_id, data))
+        world.messages[message_id] = {**world.messages[message_id], **data}
+
+    monkeypatch.setattr(sa.Chats, 'upsert_message_to_chat_by_id_and_message_id', staticmethod(upsert), raising=False)
+    real_insert = sa.insert_internal_message
+
+    async def insert(*args, **kwargs):
+        order.append(('inserted', args[2]))
+        return await real_insert(*args, **kwargs)
+
+    monkeypatch.setattr(sa, 'insert_internal_message', insert)
+
+    async def scenario():
+        await call()
+        await settle(world)
+
+    asyncio.run(scenario())
+    assert order[0] == ('marked', CHILD, 'r1', {'done': True, 'error': {'content': 'Interrupted: this reply never finished.'}})
+    assert order[1] == ('inserted', CHILD)
+    assert world.inserted[-1][0] == LEAD and 'Status: completed' in world.inserted[-1][1]
+
+
+def test_a_follow_up_keeps_a_reply_paused_on_a_tool_approval(world, monkeypatch):
+    marked = []
+    world.messages['r1'] = {
+        **reply('r1', None, done=False, content=''),
+        'output': [{'type': 'function_call', 'call_id': 'c1', 'status': 'requires_approval'}],
+    }
+
+    async def upsert(chat_id, message_id, data):
+        marked.append((chat_id, message_id, data))
+
+    monkeypatch.setattr(sa.Chats, 'upsert_message_to_chat_by_id_and_message_id', staticmethod(upsert), raising=False)
+
+    async def scenario():
+        await call()
+        await settle(world)
+
+    asyncio.run(scenario())
+    assert not any(m[1] == 'r1' for m in marked)
