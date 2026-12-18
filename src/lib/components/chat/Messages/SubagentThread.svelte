@@ -149,7 +149,11 @@
 		if (!chatId || event?.chat_id !== chatId) return;
 		const type = event?.data?.type;
 		const data = event?.data?.data ?? {};
-		if (!loaded) return; // the first read is under way and brings the latest state
+		if (!loaded) {
+			// the first read is under way and brings the latest state; one that failed (network) reads again
+			if (!loading) load();
+			return;
+		}
 		const known = !!(history && event.message_id && history.messages[event.message_id]);
 		if (type === 'response:completion' && known && history) {
 			// streaming deltas between the snapshots
@@ -184,6 +188,7 @@
 
 	const toggle = async () => {
 		expanded = !expanded;
+		if (expanded && !loaded && !loading) load(); // fork audit r6 (Gemini): its first read failed
 		if (expanded && !Renderer) {
 			Renderer = (await import('./StructuredOutputRenderer.svelte')).default;
 		}

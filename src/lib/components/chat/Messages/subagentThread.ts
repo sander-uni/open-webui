@@ -31,10 +31,10 @@ const CHAT_ID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
 export function parseSubagentArgs(call: OutputItem): SubagentArgs {
 	let args: Record<string, unknown> = {};
 	try {
-		args =
-			typeof call.arguments === 'string'
-				? JSON.parse(call.arguments || '{}')
-				: ((call.arguments as Record<string, unknown>) ?? {});
+		const parsed: unknown =
+			typeof call.arguments === 'string' ? JSON.parse(call.arguments || '{}') : (call.arguments ?? {});
+		// fork audit r6 (Sol): model arguments may decode to null, a list or a number: never read fields of those
+		args = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : {};
 	} catch {
 		// Still streaming: the title is often complete before the rest.
 		const raw = String(call.arguments ?? '');
@@ -91,7 +91,8 @@ export function runMessages(
 	firstRunId: string
 ): { messages: SubagentMessage[]; latest: boolean } {
 	if (!runId || !firstRunId) return { messages, latest: true };
-	let run = firstRunId;
+	// fork audit r6 (Gemini): one follow-up message may carry several runs (sent together): it and what follows answer all
+	let active = [firstRunId];
 	const own: SubagentMessage[] = [];
 	const seen = new Set([firstRunId]);
 	for (const message of messages) {
@@ -104,12 +105,12 @@ export function runMessages(
 						? meta.delegation_ids
 						: []
 			).filter((id): id is string => typeof id === 'string' && id !== '');
-			if (ids.length) run = ids[ids.length - 1];
-			seen.add(run);
+			if (ids.length) active = ids;
+			for (const id of active) seen.add(id);
 		}
-		if (run === runId) own.push(message);
+		if (active.includes(runId)) own.push(message);
 	}
-	return { messages: own, latest: run === runId || !seen.has(runId) };
+	return { messages: own, latest: active.includes(runId) || !seen.has(runId) };
 }
 
 /** A follow-up run that ended before its turn began (stopped while queued, or failed): the chat's meta.runs says so. */

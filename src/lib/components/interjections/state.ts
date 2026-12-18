@@ -78,6 +78,24 @@ export const acceptsInterjections = async (chatId: string, messageId: string) =>
 
 // The latest history seen per chat, so a new message can be reconciled at once (review C7).
 const lastHistory: Record<string, any> = {};
+// fork audit r6 (Sol): the latest history of the few chats seen last and of every chat with messages in flight;
+// every other one is let go (a full history of each visited chat stayed in memory until a reload)
+const LAST_HISTORY_KEEP = 3;
+const rememberHistory = (chatId: string, history: any) => {
+	delete lastHistory[chatId];
+	lastHistory[chatId] = history; // newest last
+	const ids = Object.keys(lastHistory);
+	let extra = ids.length - LAST_HISTORY_KEEP;
+	if (extra <= 0) return;
+	const pending = get(pendingInterjections);
+	const returned = get(returnedInterjections);
+	for (const id of ids) {
+		if (extra <= 0) break;
+		if (id === chatId || pending[id]?.length || returned[id]?.length) continue;
+		delete lastHistory[id];
+		extra--;
+	}
+};
 
 /**
  * Send a message to the running reply. Waits (up to two minutes) for attachments that are
@@ -311,7 +329,7 @@ const resettle = (chatId: string, messageId: string) => {
 
 /** Called whenever the chat history changes: settle what was delivered or came back. */
 export const trackInterjections = (chatId: string, history: any) => {
-	if (chatId && history) lastHistory[chatId] = history;
+	if (chatId && history) rememberHistory(chatId, history);
 	const pending = get(pendingInterjections)[chatId];
 	if (!pending?.length || !history?.messages) return;
 	const keep: PendingInterjection[] = [];
@@ -338,7 +356,7 @@ export const trackInterjections = (chatId: string, history: any) => {
  */
 export const syncInterjections = async (chatId: string, history: any) => {
 	if (!chatId) return;
-	if (history) lastHistory[chatId] = history; // merge review r9 (Gemini 016): retries read the latest
+	if (history) rememberHistory(chatId, history); // merge review r9 (Gemini 016): retries read the latest
 	// merge review r5: every reply of the chat, not only the one shown (a reload may show another branch)
 	let state;
 	try {

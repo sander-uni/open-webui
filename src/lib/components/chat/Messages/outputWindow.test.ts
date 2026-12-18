@@ -777,4 +777,14 @@ describe('0.13.5 hidden calls and visualizations (fork, merge review)', () => {
 		expect(paged.hiddenTotals.visualizationCount).toBe(1);
 		expect(Object.keys(paged.hiddenTotals.toolCounts)).not.toContain('render_visualization');
 	});
+
+	it('a sub-agent dispatch is its own block: as the first visible item it opens no hidden-run header (fork audit r6)', () => {
+		const deleg: OutputItem[] = [
+			{ type: 'function_call', id: 'd1', call_id: 'd1', name: 'delegate_task', status: 'completed', arguments: '{"task":"x"}' },
+			{ type: 'function_call_output', id: 'd1-out', call_id: 'd1', output: [{ type: 'input_text', text: 'ok' }] }
+		];
+		const window = selectOutputWindow([...chain(3), ...deleg], 1, { live: false });
+		expect((window.output[0] as any).name).toBe('delegate_task');
+		expect(window.hiddenRun).toBeNull();
+	});
 });

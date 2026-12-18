@@ -124,8 +124,8 @@
 	{#if loading}<p class="text-xs">{$i18n.t('Loading…')}</p>{/if}
 	{#if error}<p class="text-xs text-red-600">{error}</p>{/if}
 	{#each entries as m (m.id)}
-		{@const d = drafts[m.id]}
-		{#if d}
+		<!-- fork audit r6 (Gemini): bound straight to drafts (an alias made Svelte miss the edits: Save stayed disabled) -->
+		{#if drafts[m.id]}
 			<details class="rounded-xl border border-base-100/70 bg-base-50/50 px-3 py-2.5 dark:border-white/[0.05] dark:bg-base-0/[0.02]">
 				<summary class="cursor-pointer select-none">
 					<span class="font-medium break-all">{m.name}</span>
@@ -137,22 +137,22 @@
 					{#if m.source}<p class="text-base-500">{$i18n.t('Found from')}: {m.source}{m.aliases && Object.keys(m.aliases).length ? ` · ${Object.entries(m.aliases).map(([a, b]) => `${a} = ${b}`).join(', ')}` : ''}</p>{/if}
 					<label class="flex items-center gap-2">
 						{$i18n.t('Default level')}
-						<select class={field} bind:value={d.default}>
-							{#each d.levels as lv (lv.name)}<option value={lv.name}>{lv.name}</option>{/each}
+						<select class={field} bind:value={drafts[m.id].default}>
+							{#each drafts[m.id].levels as lv (lv.name)}<option value={lv.name}>{lv.name}</option>{/each}
 						</select>
-						{#if m.defaults.default && m.defaults.default !== d.default}
+						{#if m.defaults.default && m.defaults.default !== drafts[m.id].default}
 							<span class="text-base-500">({$i18n.t('default')}: {m.defaults.default})</span>
 						{/if}
 					</label>
 					{#if m.kind !== 'native'}
 						<div class="space-y-1.5">
-							{#each d.levels as lv (lv.name)}
+							{#each drafts[m.id].levels as lv, i (lv.name)}
 								{@const def = defaultOf(m, lv.name)}
 								<div class="space-y-1">
 									<label class="flex flex-wrap items-center gap-2">
 										<span class="w-12 font-medium">{lv.name}</span>
 										{#if m.budgets}
-											<input class="w-28 {field}" type="text" inputmode="numeric" bind:value={lv.budget}
+											<input class="w-28 {field}" type="text" inputmode="numeric" bind:value={drafts[m.id].levels[i].budget}
 												aria-label={`${lv.name}: ${$i18n.t('thinking budget in tokens')}`} />
 											<span class="text-base-500">{$i18n.t('tokens')}{def && String(def.budget) !== lv.budget ? ` (${$i18n.t('default')} ${def.budget})` : ''}</span>
 										{:else}
@@ -160,11 +160,11 @@
 										{/if}
 									</label>
 									{#if m.kind === 'template' && def?.sentence != null}
-										<textarea class="w-full {field}" rows="2" bind:value={lv.sentence}
+										<textarea class="w-full {field}" rows="2" bind:value={drafts[m.id].levels[i].sentence}
 											aria-label={`${lv.name}: ${$i18n.t('sentence the model is given')}`}
 											placeholder={$i18n.t('No sentence (the template adds none at this level)')}></textarea>
 										{#if def && (def.sentence ?? '') !== lv.sentence}
-											<button type="button" class="text-base-500 underline" on:click={() => (lv.sentence = def.sentence ?? '')}>
+											<button type="button" class="text-base-500 underline" on:click={() => (drafts[m.id].levels[i].sentence = def.sentence ?? '')}>
 												{$i18n.t("Use the template's own sentence")}</button>
 										{/if}
 									{/if}
@@ -174,12 +174,12 @@
 					{/if}
 					<label class="flex flex-wrap items-center gap-2">
 						{$i18n.t('Compact by')}
-						<input class="w-28 {field}" type="text" inputmode="numeric" bind:value={d.cap}
+						<input class="w-28 {field}" type="text" inputmode="numeric" bind:value={drafts[m.id].cap}
 							placeholder={$i18n.t('no cap')} aria-label={$i18n.t('Compaction cap in tokens')} />
 						<span class="text-base-500">{$i18n.t('tokens at the latest (empty = no cap)')}</span>
 					</label>
 					<div class="flex flex-wrap gap-2">
-						<button type="button" class={btn} disabled={busy[m.id] || JSON.stringify(d) === saved[m.id]}
+						<button type="button" class={btn} disabled={busy[m.id] || JSON.stringify(drafts[m.id]) === saved[m.id]}
 							on:click={() => save(m)}>{$i18n.t('Save')}</button>
 						{#if m.edited}
 							<button type="button" class={btn} disabled={busy[m.id]} on:click={() => reset(m)}>{$i18n.t('Reset to defaults')}</button>

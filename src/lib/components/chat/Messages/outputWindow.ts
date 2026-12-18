@@ -199,9 +199,20 @@ function isVisualizationCall(item: OutputItem | undefined): boolean {
 }
 
 /** True for items that stay inside one consecutive details group when rendered. */
+/** fork audit r6 (Gemini): a sub-agent dispatch renders as its own thread block (structuredOutput.ts), never in a group;
+ * one waiting for the user's approval keeps the normal tool block. */
+function isSubagentBlockCall(item: OutputItem | undefined): boolean {
+	return (
+		item?.type === 'function_call' &&
+		item.name === 'delegate_task' &&
+		item.status !== 'pending' &&
+		!!(item.call_id || item.id)
+	);
+}
+
 function continuesRun(item: OutputItem | undefined, calls: Map<string, OutputItem>): boolean {
 	if (!item) return true;
-	if (isVisualizationCall(item)) return false;
+	if (isVisualizationCall(item) || isSubagentBlockCall(item)) return false;
 	if (DETAIL_TYPES.has(item.type ?? '')) return true;
 	if (item.type === 'function_call_output') {
 		if (hasNote(item)) return false; // renders the user's message
@@ -413,6 +424,7 @@ export function selectOutputWindow(
 		indexes.length &&
 		DETAIL_TYPES.has(firstShown?.type ?? '') &&
 		!isVisualizationCall(firstShown) &&
+		!isSubagentBlockCall(firstShown) &&
 		!isHiddenToolCall(firstShown) &&
 		!isSkippedCall(firstShown)
 	) {

@@ -115,6 +115,34 @@ describe('sub-agent threads', () => {
 		).toBe(false);
 	});
 
+	it('never breaks on arguments that are not an object (fork audit r6)', () => {
+		for (const raw of ['null', '[1,2]', '7', '"text"']) {
+			expect(parseSubagentArgs({ type: 'function_call', arguments: raw })).toEqual({
+				title: '',
+				task: '',
+				followUp: false
+			});
+		}
+		expect(parseSubagentArgs({ type: 'function_call', arguments: null as any }).task).toBe('');
+	});
+
+	it('gives every run of a merged follow-up message its turns (fork audit r6)', () => {
+		const msg = (id: string, role: string, meta?: Record<string, unknown>) => ({ id, role, meta, done: true });
+		const thread = [
+			msg('a1', 'assistant'),
+			msg('u2', 'user', { internal: true, type: 'message', delegation_ids: ['deleg_2', 'deleg_3'] }),
+			msg('a2', 'assistant'),
+			msg('u4', 'user', { internal: true, type: 'message', delegation_id: 'deleg_4' }),
+			msg('a4', 'assistant')
+		];
+		for (const run of ['deleg_2', 'deleg_3']) {
+			const got = runMessages(thread, run, 'deleg_1');
+			expect(got.messages.map((m) => m.id)).toEqual(['u2', 'a2']);
+			expect(got.latest).toBe(false); // a later run (deleg_4) took over: never stuck as the latest
+		}
+		expect(runMessages(thread, 'deleg_4', 'deleg_1').latest).toBe(true);
+	});
+
 	it('finds the chat in background, queued, waiting and failed dispatches', () => {
 		expect(
 			parseDispatch(result(JSON.stringify({ status: 'dispatched', subagent_chat_id: CHAT })))
