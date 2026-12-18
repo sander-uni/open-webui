@@ -96,7 +96,9 @@ export function runMessages(
 	const own: SubagentMessage[] = [];
 	const seen = new Set([firstRunId]);
 	for (const message of messages) {
-		if (message.role === 'user') {
+		// fork audit r7 (Gemini): a report from this sub-agent's own sub-agent (meta.type 'subagent') also carries a
+		// delegation id, of that other run: only follow-ups to this chat ('message') start one of its runs
+		if (message.role === 'user' && (message.meta ?? {}).type !== 'subagent') {
 			const meta = message.meta ?? {};
 			const ids = (
 				typeof meta.delegation_id === 'string'
@@ -156,7 +158,9 @@ export function countSteps(messages: SubagentMessage[]): number {
 function shortArgument(call: OutputItem): string {
 	let args: Record<string, unknown> = {};
 	try {
-		args = typeof call.arguments === 'string' ? JSON.parse(call.arguments || '{}') : {};
+		const parsed: unknown = typeof call.arguments === 'string' ? JSON.parse(call.arguments || '{}') : {};
+		// fork audit r7: arguments that decode to null, a list or a number name nothing (null crashed the card)
+		if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) args = parsed as Record<string, unknown>;
 	} catch {
 		return '';
 	}

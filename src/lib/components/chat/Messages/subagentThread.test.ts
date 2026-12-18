@@ -143,6 +143,32 @@ describe('sub-agent threads', () => {
 		expect(runMessages(thread, 'deleg_4', 'deleg_1').latest).toBe(true);
 	});
 
+	it('a report from its own sub-agent does not start a run of this chat (fork audit r7)', () => {
+		const msg = (id: string, role: string, meta?: Record<string, unknown>) => ({ id, role, meta, done: true });
+		const thread = [
+			msg('a1', 'assistant'),
+			msg('u2', 'user', { internal: true, type: 'message', delegation_id: 'deleg_2' }),
+			msg('a2', 'assistant'),
+			msg('r3', 'user', { internal: true, type: 'subagent', delegation_id: 'deleg_nested', subagent_chat_id: CHAT }),
+			msg('a3', 'assistant', undefined)
+		];
+		const got = runMessages(thread, 'deleg_2', 'deleg_1');
+		expect(got.messages.map((m) => m.id)).toEqual(['u2', 'a2', 'r3', 'a3']);
+		expect(got.latest).toBe(true);
+	});
+
+	it('names the latest step even when a tool call has null arguments (fork audit r7)', () => {
+		const messages = [
+			{
+				id: 'a1',
+				role: 'assistant',
+				done: false,
+				output: [{ type: 'function_call', call_id: 'c1', name: 'run_command', arguments: 'null', status: 'in_progress' }]
+			}
+		];
+		expect(() => latestActivity(messages as any)).not.toThrow();
+	});
+
 	it('finds the chat in background, queued, waiting and failed dispatches', () => {
 		expect(
 			parseDispatch(result(JSON.stringify({ status: 'dispatched', subagent_chat_id: CHAT })))
