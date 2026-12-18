@@ -8,16 +8,24 @@ export function draftFiles(files: any[]): any[] {
 			(file) =>
 				!(file?.file instanceof File) &&
 				file?.status !== 'uploading' &&
-				!(file?.type === 'image' && typeof file?.url === 'string' && file.url.startsWith('data:'))
+				// an image is kept only by reference: never as raw data, never without a usable url
+				!(file?.type === 'image' && (typeof file?.url !== 'string' || !file.url || file.url.startsWith('data:')))
 		)
 		.map((file) => ({ ...file, user: undefined, access_grants: undefined }));
 }
 
-/** Store a draft; a browser storage that is full keeps the text without the files, else nothing (as before). */
+/** Largest draft stored (characters of its JSON): far above upstream's 5000-character text limit, yet small enough to
+ * leave the tab's storage (about 5 MB) room for many chats' drafts and for its other users (models, OAuth markers). */
+export const MAX_DRAFT_CHARS = 200_000;
+
+/** Store a draft; one too big or a full storage keeps the text without the files, else nothing is kept (as before). */
 export function writeDraft(storage: Storage, key: string, draft: { files?: unknown[] } & Record<string, unknown>): boolean {
-	for (const value of [draft, { ...draft, files: [] }]) {
+	const tries = draft.files?.length ? [draft, { ...draft, files: [] }] : [draft];
+	for (const value of tries) {
+		const json = JSON.stringify(value);
+		if (json.length > MAX_DRAFT_CHARS) continue;
 		try {
-			storage.setItem(key, JSON.stringify(value));
+			storage.setItem(key, json);
 			return true;
 		} catch {
 			// full (quota): try smaller

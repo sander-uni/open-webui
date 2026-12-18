@@ -76,6 +76,7 @@
 	import { filesystemFile, getCwd, templatesApi, uploadNewFileToMachine } from '$lib/apis/machines';
 	import { isSavedChatId } from '$lib/utils/chatId';
 	import { generateAutoCompletion } from '$lib/apis';
+	import { draftFiles } from './chatDraft'; // fork (audit r6)
 	import { deleteFileById } from '$lib/apis/files';
 	import { getChatById } from '$lib/apis/chats';
 	import { getFolderById } from '$lib/apis/folders';
@@ -357,18 +358,7 @@
 	// Approval mode is persisted in chat parameters and user settings, not input drafts.
 	$: chatInputDraft = {
 		prompt,
-		files: files
-			.filter(
-				(file) =>
-					file.type !== 'image' && !(file.file instanceof File) && file.status !== 'uploading'
-			)
-			.map((file) => {
-				return {
-					...file,
-					user: undefined,
-					access_grants: undefined
-				};
-			}),
+		files: draftFiles(files), // fork (audit r6): the same rule as Chat.svelte's saved draft
 		selectedToolIds,
 		selectedSkillIds,
 		selectedFilterIds,
@@ -2338,9 +2328,9 @@
 									{#each files as file, fileIdx}
 										{#if file.type === 'image' || isRasterImageContentType(file?.content_type)}
 											{@const fileUrl =
-												file.url.startsWith('data') || file.url.startsWith('http')
+												file.url?.startsWith('data') || file.url?.startsWith('http')
 													? file.url
-													: `${WEBUI_API_BASE_URL}/files/${file.url}${file?.content_type ? '/content' : ''}`}
+													: `${WEBUI_API_BASE_URL}/files/${file.url ?? ''}${file?.content_type || !String(file.url ?? '').includes('/') ? '/content' : ''}`}
 											<div class=" relative group">
 												<div class="relative flex items-center">
 													<Image

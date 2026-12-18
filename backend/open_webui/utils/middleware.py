@@ -1934,14 +1934,24 @@ async def convert_url_images_to_base64(form_data, user=None):
                         }
                     )
                 else:
-                    new_content.append(item)
+                    new_content.append(_unreadable_image(item, image_url))
             except Exception as e:
                 log.debug('Error converting image URL to base64: %s', e)
-                new_content.append(item)
+                new_content.append(_unreadable_image(item, image_url))
 
         message['content'] = new_content
 
     return await video_input.make_videos_inline(form_data, user)  # fork (video input)
+
+
+def _unreadable_image(item: dict, image_url: str) -> dict:
+    """fork (draft review): an image of this server it could not read (a file deleted since it was attached, e.g. from a
+    kept draft) is not sent as a raw file id: the provider rejects it, and every later turn of the chat would repeat it.
+    A note takes its place; a remote http(s) image goes as it is (the provider fetches it)."""
+    if image_url.startswith(('http://', 'https://')):
+        return item
+    note = '[An attached image is no longer available.]'
+    return {'type': 'input_text' if item.get('type') == 'input_image' else 'text', 'text': note}
 
 
 MESSAGE_REPLAY_KEYS = ('id', 'role', 'content', 'output', 'files', 'contextSummary', 'usage', 'model', 'meta')
