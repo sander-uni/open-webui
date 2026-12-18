@@ -540,7 +540,7 @@ def test_a_follow_up_run_says_idle_once_after_its_report(world, monkeypatch):
     data, inserted_before = idle[0]
     assert data.get('message_id') == 'r2'
     assert inserted_before == 2  # the follow-up and the report to the lead were in first: the run was still a task
-    assert world.drained == [CHILD]  # it completed: what came in meanwhile is answered
+    assert world.drained == []  # the run's end starts nothing (r4: a turn from there could outlive a Stop)
 
 
 def test_a_run_ending_beside_other_work_stays_quiet(world, monkeypatch):
@@ -589,42 +589,6 @@ def test_a_stopped_follow_up_says_idle_and_answers_nothing(world, monkeypatch):
 
     asyncio.run(scenario())
     assert _idle(emitted) and world.drained == []
-
-
-def test_a_failed_follow_up_answers_nothing(world, monkeypatch):
-    emitted = _record_emits(monkeypatch, world)
-    real_insert = sa.insert_internal_message
-
-    async def insert(_request, _user, chat_id, *args, **kwargs):
-        if chat_id == CHILD:
-            return None  # 'The sub-agent chat has no reply to continue.'
-        return await real_insert(_request, _user, chat_id, *args, **kwargs)
-
-    monkeypatch.setattr(sa, 'insert_internal_message', insert)
-
-    async def scenario():
-        await call()
-        await settle(world)
-        await _spin()
-
-    asyncio.run(scenario())
-    assert 'Status: error' in world.inserted[-1][1]
-    assert _idle(emitted) and world.drained == []
-
-
-def test_a_whole_tree_stop_under_way_answers_nothing(world, monkeypatch):
-    _record_emits(monkeypatch, world)
-    sa._tree_stops[CHILD] = 1
-    try:
-        async def scenario():
-            await call()
-            await settle(world)
-            await _spin()
-
-        asyncio.run(scenario())
-    finally:
-        sa._tree_stops.pop(CHILD, None)
-    assert world.drained == []
 
 
 # fork audit redesign B: dead-reply watchdog in _wait_for_child
@@ -694,6 +658,38 @@ def test_a_live_unfinished_reply_is_never_marked(world, monkeypatch, alive):
         await _spin(200)
         assert (CHILD, 'r1', 'refused') in world.processed  # it reached the wait
         assert not any(m[1] == 'r1' for m in marked)
+        task = next(t for t in asyncio.all_tasks() if t is not asyncio.current_task())
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    asyncio.run(scenario())
+
+
+def test_the_watchdog_gives_a_new_reply_its_own_clock(world, monkeypatch):
+    """Fork audit r4 (Sol): an old reply's 30 s must not carry over to a reply the owner just started."""
+    clock = [1000.0]
+    monkeypatch.setattr(sa.time, 'monotonic', lambda: clock[0])
+    marked = []
+    world.messages['r1'] = reply('r1', None, done=False, content='half')
+
+    async def upsert(chat_id, message_id, data):
+        marked.append((chat_id, message_id, data))
+
+    monkeypatch.setattr(sa.Chats, 'upsert_message_to_chat_by_id_and_message_id', staticmethod(upsert), raising=False)
+    monkeypatch.setattr(sa, 'process_pending_internal_messages', _real_like_process(world))
+
+    async def scenario():
+        await call()
+        await _spin(50)                  # watching r1
+        clock[0] += 29.9                 # r1 nearly dead ...
+        await _spin(5)
+        world.messages['r3'] = reply('r3', 'r1', done=False, content='')
+        world.current = 'r3'             # ... the owner starts a turn: saved, its task not yet registered
+        await _spin(5)
+        clock[0] += 0.5                  # past r1's 30 s
+        await _spin(50)
+        assert not any(m[1] == 'r3' for m in marked)
         task = next(t for t in asyncio.all_tasks() if t is not asyncio.current_task())
         task.cancel()
         with pytest.raises(asyncio.CancelledError):

@@ -975,7 +975,7 @@ async def _wait_for_child(
     fork: a follow-up that came in after its last reply is answered in this run too (started here when nothing else
     picks it up), and the chat stops counting as waited on in the same step that finds nothing left to answer."""
     first_reply_id = reply_id  # fork: a follow-up may wait under any reply of this run, from here to the newest
-    dead_since = None  # fork (audit redesign): when the unfinished reply was first seen with nothing at work
+    dead = None  # fork (audit redesign): (reply id, when it was first seen unfinished with nothing at work)
     while True:
         child = await Chats.get_chat_by_id(chat_id)
         reply_id = child.current_message_id if child else reply_id
@@ -986,16 +986,24 @@ async def _wait_for_child(
             if automation and paused:
                 return message
             if paused or await _other_tasks(request, chat_id, own_task_id):
-                dead_since = None
-            elif dead_since is None:
-                dead_since = time.monotonic()
-            elif time.monotonic() - dead_since >= _DEAD_REPLY_SECONDS:
-                # a dead reply: marked stopped, so what waits under it is answered below like after any reply
-                log.warning('Sub-agent chat %s: reply %s never finished; marked interrupted', chat_id, reply_id)
-                await Chats.upsert_message_to_chat_by_id_and_message_id(
-                    chat_id, reply_id, {'done': True, 'error': {'content': 'Interrupted: this reply never finished.'}}
-                )
-                dead_since = None
+                dead = None
+            elif dead is None or dead[0] != reply_id:  # each reply gets its own clock (r4: never an older one's)
+                dead = (reply_id, time.monotonic())
+            elif time.monotonic() - dead[1] >= _DEAD_REPLY_SECONDS:
+                # still the same reply, still unfinished, still nothing at work (checked again just now): dead.
+                # Marked stopped, so what waits under it is answered below like after any reply.
+                again = await Chats.get_message_by_id_and_message_id(chat_id, reply_id)
+                if (
+                    again
+                    and again.get('done') is False
+                    and not has_pending_tool_approval(again.get('output'))
+                    and not await _other_tasks(request, chat_id, own_task_id)
+                ):
+                    log.warning('Sub-agent chat %s: reply %s never finished; marked interrupted', chat_id, reply_id)
+                    await Chats.upsert_message_to_chat_by_id_and_message_id(
+                        chat_id, reply_id, {'done': True, 'error': {'content': 'Interrupted: this reply never finished.'}}
+                    )
+                dead = None
                 continue
             await asyncio.sleep(1)
             continue
@@ -1168,30 +1176,25 @@ async def _emit_idle(user_id: str, chat_id: str, message_id: str | None = None) 
         pass
 
 
-def _end_run_when_done(task: asyncio.Task, request: Request, user_id: str, chat_id: str, run_id: str, get_run) -> None:
-    """fork (audit redesign): the one place a sub-agent run's end is handled, once it fully ended (its report too). It
-    leaves its chat's tasks; with nothing else at work there it says the chat is idle and, when it completed and no
-    whole-tree Stop is under way, answers what was sent to the chat meanwhile. Leaving and asking have no await between
-    them without Redis (as a reply's own end in main.py), so whichever ends last says it."""
+def _end_run_when_done(task: asyncio.Task, request: Request, user_id: str, chat_id: str, run_id: str) -> None:
+    """fork (audit redesign): the one place a sub-agent run's end is handled, once it fully ended (its report too): it
+    leaves its chat's tasks and, with nothing else at work there, says the chat is idle. Leaving and asking have no
+    await between them without Redis (as a reply's own end in main.py), so whichever ends last says it. It starts
+    nothing (r4: a turn started from here could outlive a Stop)."""
 
-    def done(finished: asyncio.Task) -> None:
-        result = finished.result() if not finished.cancelled() and finished.exception() is None else None
-        # only a run that completed answers more: not a stopped, failed or waiting one
-        answer = isinstance(result, dict) and result.get('status') == 'completed' and chat_id not in _tree_stops
-        asyncio.ensure_future(_end_run(request, user_id, chat_id, run_id, get_run() if answer else None))
+    def done(_finished: asyncio.Task) -> None:
+        asyncio.ensure_future(_end_run(request, user_id, chat_id, run_id))
 
     task.add_done_callback(done)
 
 
-async def _end_run(request: Request, user_id: str, chat_id: str, run_id: str, run: dict | None) -> None:
+async def _end_run(request: Request, user_id: str, chat_id: str, run_id: str) -> None:
     try:
         chat = await Chats.get_chat_by_id(chat_id)
         await cleanup_task(request.app.state.redis, run_id, chat_id)
         if await has_active_tasks(request.app.state.redis, chat_id):
             return  # what still works there ends later and says it
         await _emit_idle(user_id, chat_id, chat.current_message_id if chat else None)
-        if run is not None:
-            await process_pending_internal_messages(request, chat_id, user_id, run)
     except Exception:
         log.exception('Failed to end sub-agent run %s of chat %s', run_id, chat_id)
 
@@ -1457,7 +1460,7 @@ async def continue_subagent(
                     task_id=continuation_id,
                 )
                 _release_on_end(run_task, child_id, continuation_id, started, follow_up=True)
-                _end_run_when_done(run_task, request, user.id, child_id, continuation_id, lambda: run)
+                _end_run_when_done(run_task, request, user.id, child_id, continuation_id)
             except Exception as exc:
                 _child_waiters.pop(child_id, None)
                 _recent_dispatch.pop(continuation_id, None)
@@ -1733,8 +1736,6 @@ async def delegate(
         prefix = 'background ' if background else ''
         return f'Error: failed to create {prefix}sub-agent: {exc}'
 
-    ends: dict = {}  # fork (audit redesign): the run's settings, once it has them
-
     async def run_reserved() -> dict:
         from open_webui.socket.main import sio
 
@@ -1779,7 +1780,6 @@ async def delegate(
                     'chat_variables': chat_context.get('chat_variables'),
                 },
             }
-            ends['run'] = child_run  # what the end of the run answers waiting messages with
             await request.app.state.CHAT_COMPLETION_HANDLER(child_request, form_data, user=user)
             # fork: the newest reply, with every follow-up sent meanwhile answered
             message = await _wait_for_child(
@@ -1887,7 +1887,7 @@ async def delegate(
                 task_id=delegation_id,
             )
             _release_on_end(child_task, chat_id, delegation_id, {}, follow_up=False)
-            _end_run_when_done(child_task, request, user.id, chat_id, delegation_id, lambda: ends.get('run'))
+            _end_run_when_done(child_task, request, user.id, chat_id, delegation_id)
     except Exception as exc:
         _child_waiters.pop(chat_id, None)
         if background:
