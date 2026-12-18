@@ -2,6 +2,7 @@ import asyncio
 import base64
 import logging
 import math
+import time
 import urllib.request
 from contextlib import AsyncExitStack
 from typing import Optional
@@ -13,7 +14,8 @@ from jsonschema import Draft202012Validator, FormatChecker
 from mcp import Client
 from mcp.client import advertise
 from mcp.client.streamable_http import streamable_http_client
-from mcp.types import ElicitRequestFormParams, ElicitResult
+from mcp.shared.exceptions import MCPError
+from mcp.types import CONNECTION_CLOSED, REQUEST_TIMEOUT, ElicitRequestFormParams, ElicitResult
 from open_webui.env import (
     AIOHTTP_CLIENT_SESSION_TOOL_SERVER_SSL,
     AIOHTTP_CLIENT_TIMEOUT_TOOL_SERVER,
@@ -93,6 +95,64 @@ async def check_reachable(url: str) -> None:
         await stream.aclose()
     except OSError:
         pass
+
+
+class MCPServerNotAnswering(ConnectionError):
+    """Fork: the server accepted the connection but no MCP answer came (handshake or tool call)."""
+
+
+# Fork: sessions dropped after a failed call; they end in the background (their DELETE may wait on a frozen server).
+_dropped_sessions: set[asyncio.Task] = set()
+
+
+def _leaf_errors(e: BaseException) -> list[BaseException]:
+    if isinstance(e, BaseExceptionGroup):
+        return [leaf for sub in e.exceptions for leaf in _leaf_errors(sub)]
+    return [e]
+
+
+def _leaf_failure(leaf: BaseException) -> Optional[str]:
+    if isinstance(leaf, (MCPServerUnreachable, httpx2.ConnectError, httpx2.ConnectTimeout)):
+        return 'no connection'
+    if isinstance(leaf, (TimeoutError, httpx2.TimeoutException)):
+        return 'the wait timed out'
+    if isinstance(leaf, MCPError):
+        if leaf.code == REQUEST_TIMEOUT:
+            return 'the wait timed out'
+        if leaf.code == CONNECTION_CLOSED and leaf.message == 'Connection closed':
+            return 'the connection closed'
+        if leaf.code == CONNECTION_CLOSED and leaf.message.startswith('SSE stream '):
+            return 'the response stream ended'
+        return None
+    if isinstance(leaf, (httpx2.TransportError, OSError, anyio.BrokenResourceError, anyio.ClosedResourceError)):
+        return 'the connection broke'
+    return None
+
+
+def transport_failure(e: BaseException) -> Optional[str]:
+    """Fork: what the transport observed when no MCP answer arrived, or None when the server did answer (an MCP error).
+
+    The SDK reports a dead connection as an MCPError it makes itself ("Connection closed", "SSE stream ended
+    without a response") or as a task-group error around the httpx exception.
+    """
+    observed = {_leaf_failure(leaf) for leaf in _leaf_errors(e)}
+    for failure in ('no connection', 'the wait timed out', 'the connection closed', 'the response stream ended'):
+        if failure in observed:
+            return failure
+    return 'the connection broke' if 'the connection broke' in observed else None
+
+
+def _seconds(elapsed: float) -> str:
+    return f'{elapsed:.0f}' if elapsed >= 10 else f'{elapsed:.1f}'
+
+
+def _address(url: str) -> str:
+    try:
+        parts = urlsplit(url)
+        port = parts.port or {'http': 80, 'https': 443}.get(parts.scheme)
+        return f'{parts.hostname}:{port}' if parts.hostname and port else url
+    except ValueError:
+        return url
 
 
 class OAuthTokenAuth(httpx2.Auth):
@@ -227,7 +287,9 @@ class MCPClient:
             else:
                 connected.set_exception(e)
         finally:
-            self.client = None
+            # Fork: a dropped session ends later; it must not clear the client of the session that replaced it.
+            if self.session_task in (None, asyncio.current_task()):
+                self.client = None
             if not connected.done():
                 connected.set_exception(RuntimeError('MCP client failed to connect.'))
 
@@ -265,7 +327,14 @@ class MCPClient:
     async def call_tool_raw(self, function_name: str, function_args: dict) -> dict:
         if not self.client and self.connect_kwargs:
             # The session ends for good when the server drops it, e.g. on a restart.
-            await self.connect(**self.connect_kwargs)
+            started = time.monotonic()
+            try:
+                await self.connect(**self.connect_kwargs)
+            except Exception as e:
+                error = self.failure_message(e, time.monotonic() - started, during_call=False)
+                if error is None:
+                    raise
+                raise error from e
         if not self.client:
             raise RuntimeError('MCP client is not connected.')
 
@@ -274,11 +343,77 @@ class MCPClient:
         if AIOHTTP_CLIENT_TIMEOUT_TOOL_SERVER is not None and AIOHTTP_CLIENT_TIMEOUT_TOOL_SERVER > 0:
             tool_call_timeout = AIOHTTP_CLIENT_TIMEOUT_TOOL_SERVER
 
-        result = await self.client.call_tool(function_name, function_args, read_timeout_seconds=tool_call_timeout)
+        session_task, started = self.session_task, time.monotonic()
+        try:
+            result = await self.client.call_tool(function_name, function_args, read_timeout_seconds=tool_call_timeout)
+        except Exception as e:
+            error = self.failure_message(e, time.monotonic() - started, during_call=True)
+            if error is None:
+                raise
+            # Fork: the session may be dead without ending (seen with initialize-handshake servers): drop it, so
+            # the next call connects again instead of reusing it.
+            if self.session_task is session_task:
+                self.drop_session()
+            raise error from e
         if not result:
             raise Exception('No result returned from MCP tool call.')
 
         return result.model_dump(mode='json', by_alias=True, exclude_none=True)
+
+    def failure_message(self, e: Exception, elapsed: float, during_call: bool) -> Optional[ConnectionError]:
+        """Fork: one plain, factual message for a (re)connect or tool call that got no MCP answer.
+
+        None leaves the exception as it is: an MCP error the server sent, a tether server, or a call that
+        failed for another reason.
+        """
+        if not self.connect_kwargs or self.connect_kwargs.get('tether'):
+            return None
+        observed = transport_failure(e)
+        if during_call and observed is None:
+            return None
+        server = f"MCP server '{self.server_name}'"
+        address = _address(self.connect_kwargs['url'])
+        waited = _seconds(elapsed)
+        if during_call:
+            error = MCPServerNotAnswering(
+                f'{server} at {address} stopped answering during this call (no result after {waited} s; '
+                f'{observed}). Whether the call finished on the server is unknown: it must not be assumed to have '
+                'run or not to have run.'
+            )
+        elif isinstance(e, MCPServerUnreachable):
+            # The connect-time wording (middleware), with the server's name.
+            error = MCPServerUnreachable(f'{server} is unavailable: {e}. This call was not sent to the server.')
+        elif observed == 'no connection':
+            error = MCPServerUnreachable(
+                f'{server} is unavailable: no connection to {address} (after {waited} s). '
+                'This call was not sent to the server.'
+            )
+        elif observed == 'the wait timed out':
+            error = MCPServerNotAnswering(
+                f'{server} at {address} accepts connections but did not answer the MCP handshake (waited {waited} '
+                's). The machine or the server process may be frozen or overloaded. This call was not sent to the '
+                'server.'
+            )
+        else:
+            leaf = _leaf_errors(e)[0]
+            detail = f'{type(leaf).__name__}: {leaf}' if str(leaf) else type(leaf).__name__
+            error = MCPServerNotAnswering(
+                f'{server} at {address} accepts connections but the MCP handshake failed after {waited} s '
+                f'({detail[:300]}). This call was not sent to the server.'
+            )
+        # The connect-time unreachable warning is one line too; anything else keeps its traceback.
+        log.warning('%s', error, exc_info=None if isinstance(error, MCPServerUnreachable) else e)
+        return error
+
+    def drop_session(self):
+        """Fork: forget the session now, keeping connect_kwargs; it ends in the background."""
+        session_task = self.session_task
+        self.session_task = None
+        self.client = None
+        if session_task is not None and not session_task.done():
+            session_task.cancel()
+            _dropped_sessions.add(session_task)
+            session_task.add_done_callback(_dropped_sessions.discard)
 
     async def call_tool(self, function_name: str, function_args: dict) -> list[dict] | MCPAppResult:
         raw = await self.call_tool_raw(function_name, function_args)
