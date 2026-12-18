@@ -10,6 +10,8 @@ import {
 	returnedInterjections,
 	sendInterjection,
 	takeReturned,
+	returnedSent,
+	offerHeldAgain,
 	trackInterjections,
 	withdrawInterjection
 } from './state';
@@ -147,10 +149,28 @@ describe('0.3.5', () => {
 		expect(get(pendingInterjections).c2.map((p) => p.id)).toEqual(['p1']);
 		const back = takeReturned('c2');
 		expect(back.map((p) => [p.id, p.reason, p.serverHeld])).toEqual([['r1', 'not_delivered', true]]);
+		// fork audit r6 (Sol): the server keeps it until the owner sends in that chat
+		await Promise.resolve();
+		expect(calls.some((c) => c.endsWith('/returned/ack'))).toBe(false);
+		returnedSent('c2');
 		await vi.waitFor(() => expect(calls.some((c) => c.startsWith('POST') && c.endsWith('/m/returned/ack'))).toBe(true));
 		await syncInterjections('c2', history); // fork on 0.13.5: read again on every open, no duplicates
 		expect(calls.filter((c) => c.startsWith('GET')).length).toBe(2);
 		expect(get(pendingInterjections).c2.map((p) => p.id)).toEqual(['p1']);
+	});
+
+	it('a message put back stays held until sent: offered again on return, never after a send (fork audit r6)', async () => {
+		vi.stubGlobal('fetch', vi.fn(async () => json({ acknowledged: 1 })));
+		returnedInterjections.set({ h1: [{ ...pending('x'), chatId: 'h1', text: 'long text', reason: 'not_delivered' }] });
+		expect(takeReturned('h1').map((p) => p.id)).toEqual(['x']);
+		expect(get(returnedInterjections).h1).toEqual([]);
+		offerHeldAgain('h1'); // the owner switched chats and came back: the draft may have lost it
+		const again = get(returnedInterjections).h1;
+		expect(again.map((p) => [p.id, p.text, p.reason])).toEqual([['x', 'long text', undefined]]);
+		takeReturned('h1');
+		returnedSent('h1');
+		offerHeldAgain('h1');
+		expect(get(returnedInterjections).h1).toEqual([]);
 	});
 
 	it('C3: a reply that ended gets back what the server kept, each message once', async () => {

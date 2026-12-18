@@ -2237,8 +2237,12 @@
 							{chatId}
 							ready={restoreReady}
 							onRestore={(text, restored) => {
-								if (text) setText(prompt?.trim() ? `${prompt}\n\n${text}` : text);
-								if (restored.length) files = [...files, ...restored];
+								// fork audit r6: offered again after a chat switch: what the input box still has is not added twice
+								if (text && !(prompt ?? '').includes(text))
+									setText(prompt?.trim() ? `${prompt}\n\n${text}` : text);
+								const have = new Set(files.map((f) => f?.id ?? f?.url).filter(Boolean));
+								const fresh = restored.filter((f) => !have.has(f?.id ?? f?.url));
+								if (fresh.length) files = [...files, ...fresh];
 							}}
 						/>
 						{#if messageQueue.length > 0}
