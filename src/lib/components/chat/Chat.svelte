@@ -6,6 +6,7 @@
 		syncInterjections,
 		trackInterjections
 	} from '$lib/components/interjections/state'; // fork 0.3.3 (0.3.5: sync, keepUnsent)
+	import { draftFiles, writeDraft } from './chatDraft'; // fork (audit r6)
 	import { UncertainSend } from '$lib/apis/interjections'; // fork on 0.13.5 (merge review r11)
 	import { effortParams } from '$lib/components/model-manager/effort'; // fork 0.4.0
 	import { recordModelUse } from '$lib/components/model-manager/picks'; // fork
@@ -6149,7 +6150,6 @@
 		if (res && $chatId === id) chat = res;
 	};
 
-	const MAX_DRAFT_LENGTH = 5000;
 	let saveDraftTimeout: ReturnType<typeof setTimeout> | null = null;
 	// chatIdProp is empty for chats started from the home page (URL set via replaceState)
 	const getDraftChatId = () => chatIdProp || $chatId || embeddedDraftKey || null;
@@ -6190,16 +6190,7 @@
 
 	const getChatInputDraft = () => ({
 		prompt,
-		files: files
-			.filter(
-				(file) =>
-					file.type !== 'image' && !(file.file instanceof File) && file.status !== 'uploading'
-			)
-			.map((file) => ({
-				...file,
-				user: undefined,
-				access_grants: undefined
-			})),
+		files: draftFiles(files), // fork (audit r6): long text and attached images survive a chat switch
 		...getChatInputControls()
 	});
 
@@ -6208,9 +6199,9 @@
 			clearTimeout(saveDraftTimeout);
 		}
 
-		if (draft.prompt !== null && draft.prompt.length < MAX_DRAFT_LENGTH) {
+		if (draft.prompt !== null) {
 			const key = getChatInputKey(chatId);
-			const write = () => sessionStorage.setItem(key, JSON.stringify(draft));
+			const write = () => writeDraft(sessionStorage, key, draft);
 			if (debounce) {
 				saveDraftTimeout = setTimeout(write, 500);
 			} else {
