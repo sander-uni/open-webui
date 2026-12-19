@@ -368,6 +368,13 @@ class MCPClient:
                 if error is None:
                     raise
                 raise error from e
+            if not self.client and self.connect_kwargs:
+                # Fork: the session this call's reconnect brought up was lost before the call got its turn (a
+                # concurrent call failed on it and retired it): the same plain message, never the raw "not connected".
+                lost = MCPError(code=CONNECTION_CLOSED, message='Connection closed')
+                error = self.failure_message(lost, time.monotonic() - started, during_call=False)
+                if error is not None:
+                    raise error from lost
         # Fork: the call is counted on the session that owns the client it uses (a newer connect may be running).
         client, session_task = self.client, self._client_task
         if not client:
@@ -439,7 +446,7 @@ class MCPClient:
             detail = f'{type(leaf).__name__}: {leaf}' if str(leaf) else type(leaf).__name__
             error = MCPServerNotAnswering(
                 f'{server} at {address} accepts connections but the MCP handshake failed after {waited} s '
-                f'({detail[:300]}). This call was not sent to the server.'
+                f'({detail[:2000]}). This call was not sent to the server.'
             )
         # The connect-time unreachable warning is one line too; anything else keeps its traceback.
         log.warning('%s', error, exc_info=None if isinstance(error, MCPServerUnreachable) else e)

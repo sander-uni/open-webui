@@ -729,6 +729,32 @@ async def case_u_classifier(mode):
     assert C.transport_failure(ValueError('x')) is None
 
 
+async def case_w_session_lost_before_turn(mode):
+    """audit 12-19 (Gemini): the reconnect succeeded, but a concurrent failed call retired that session before this
+    call got its turn: the plain message, never the raw 'MCP client is not connected.'"""
+    client = C.MCPClient(server_name='blender')
+    client.connect_kwargs = {'url': 'http://10.0.0.9:8000/mcp', 'headers': None, 'auth': None, 'tether': None}
+
+    async def reconnect_then_lost():
+        client.client = None  # published, then retired by the other call before this one resumed
+
+    client.reconnect = reconnect_then_lost
+    await expect(client.call_tool('ok', {}), C.MCPServerNotAnswering, '10.0.0.9:8000', 'was not sent to the server')
+
+
+async def case_x_handshake_detail_kept(mode):
+    """audit 12-19 (Sol): a handshake the server rejects keeps its detail (up to 2000 characters, not 300)."""
+    client = C.MCPClient(server_name='blender')
+    client.connect_kwargs = {'url': 'http://10.0.0.9:8000/mcp', 'headers': None, 'auth': None, 'tether': None}
+    detail = 'x' * 1500 + ' END'
+
+    async def rejected():
+        raise MCPError(-32602, detail)
+
+    client.reconnect = rejected
+    await expect(client.call_tool('ok', {}), C.MCPServerNotAnswering, 'handshake failed', ' END')
+
+
 async def run_all():
     loop = asyncio.get_running_loop()
     print(f'  loop: {type(loop).__module__}.{type(loop).__name__}')
@@ -746,6 +772,8 @@ async def run_all():
 
     await run('(u) classifier, cancel groups, answered errors, tether', case_u_classifier, None)
     await run('(v) r1-5 group with a non-Exception leaf; SDK timeout wording only', case_v_mixed_group, None)
+    await run('(w) audit: session lost before the call\'s turn', case_w_session_lost_before_turn, None)
+    await run('(x) audit: handshake rejection keeps its detail', case_x_handshake_detail_kept, None)
     for mode in ('auto', 'legacy'):
         setup(mode)
         print(f'  client mode: {mode}')
