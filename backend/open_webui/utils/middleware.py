@@ -1173,6 +1173,7 @@ async def chat_completion_tools_handler(
                 raise Exception('No JSON object found in the response')
 
             result = JSONCodec.loads(content)
+            reply_step = output_id('step')  # fork: the calls of this prompt-based reply share one model step
 
             async def tool_call_handler(tool_call):
                 nonlocal skip_files
@@ -1194,7 +1195,12 @@ async def chat_completion_tools_handler(
                         body,
                         {**metadata, 'tools': tools},
                         event_caller,
-                        {'name': tool_function_name, 'arguments': tool_function_params, 'call_id': str(uuid4())},
+                        {
+                            'name': tool_function_name,
+                            'arguments': tool_function_params,
+                            'call_id': str(uuid4()),
+                            'step': reply_step,
+                        },
                     )
 
                 except Exception as e:
@@ -3377,7 +3383,8 @@ async def execute_tool_call(form_data, metadata, event_caller, tool_call, histor
             # fork: a lead's media job pauses its sub-agents at their next model request until it ends
             from open_webui.utils.subagent_media import media_job
 
-            step_token = MCP_TOOL_STEP.set(tool_call.get('step'))  # fork: the call's model step, for MCP servers
+            # fork: the call's model step, for MCP servers only (a task another tool starts must not inherit it)
+            step_token = MCP_TOOL_STEP.set(tool_call.get('step') if tool_type == 'mcp' else None)
             try:
                 async with media_job(metadata, tool, name) as job:
                     result = await function(**params)
