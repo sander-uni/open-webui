@@ -755,6 +755,31 @@ async def case_x_handshake_detail_kept(mode):
     await expect(client.call_tool('ok', {}), C.MCPServerNotAnswering, 'handshake failed', ' END')
 
 
+async def case_y_step_meta(mode):
+    """audit r2: the call's model step (MCP_TOOL_STEP) reaches the server as _meta['openwebui/step']; none without."""
+    seen = []
+
+    class Result:
+        def model_dump(self, **_kw):
+            return {'content': []}
+
+    class Recording:
+        async def call_tool(self, name, args, **kwargs):
+            seen.append(kwargs.get('meta'))
+            return Result()
+
+    client = C.MCPClient(server_name='blender')
+    client.connect_kwargs = {'url': 'http://10.0.0.9:8000/mcp', 'headers': None, 'auth': None, 'tether': None}
+    client.client = Recording()
+    tok = C.MCP_TOOL_STEP.set('step_abc')
+    try:
+        await client.call_tool_raw('ok', {})
+    finally:
+        C.MCP_TOOL_STEP.reset(tok)
+    await client.call_tool_raw('ok', {})
+    assert seen == [{'openwebui/step': 'step_abc'}, None], seen
+
+
 async def run_all():
     loop = asyncio.get_running_loop()
     print(f'  loop: {type(loop).__module__}.{type(loop).__name__}')
@@ -774,6 +799,7 @@ async def run_all():
     await run('(v) r1-5 group with a non-Exception leaf; SDK timeout wording only', case_v_mixed_group, None)
     await run('(w) audit: session lost before the call\'s turn', case_w_session_lost_before_turn, None)
     await run('(x) audit: handshake rejection keeps its detail', case_x_handshake_detail_kept, None)
+    await run('(y) audit r2: the model step reaches the server as _meta', case_y_step_meta, None)
     for mode in ('auto', 'legacy'):
         setup(mode)
         print(f'  client mode: {mode}')

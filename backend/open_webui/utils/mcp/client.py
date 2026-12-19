@@ -1,5 +1,6 @@
 import asyncio
 import base64
+import contextvars
 import logging
 import math
 import re
@@ -96,6 +97,13 @@ async def check_reachable(url: str) -> None:
         await stream.aclose()
     except OSError:
         pass
+
+
+# Fork: the model step (one model response) that issued the tool call being run; sent to the MCP server as
+# _meta["openwebui/step"], so a server can tell calls written before the model saw an earlier call's result from
+# calls of a later step (the Blender guard refuses the rest of a step after a restart report).
+MCP_TOOL_STEP: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar('mcp_tool_step', default=None)
+MCP_STEP_META_KEY = 'openwebui/step'
 
 
 class MCPServerNotAnswering(ConnectionError):
@@ -388,7 +396,13 @@ class MCPClient:
         started = time.monotonic()
         self._calls[session_task] = self._calls.get(session_task, 0) + 1
         try:
-            result = await client.call_tool(function_name, function_args, read_timeout_seconds=tool_call_timeout)
+            step = MCP_TOOL_STEP.get()
+            result = await client.call_tool(
+                function_name,
+                function_args,
+                read_timeout_seconds=tool_call_timeout,
+                meta={MCP_STEP_META_KEY: step} if step else None,
+            )
         except Exception as e:
             error = self.failure_message(e, time.monotonic() - started, during_call=True)
             if error is None:

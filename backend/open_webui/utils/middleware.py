@@ -107,7 +107,7 @@ from open_webui.utils.filter import (
 from open_webui.utils.images.connections import get_requested_image_model
 from open_webui.utils.json_codec import JSONCodec, dumps_bytes
 from open_webui.utils.mcp.apps import MCPAppResult
-from open_webui.utils.mcp.client import MCPServerUnreachable
+from open_webui.utils.mcp.client import MCP_TOOL_STEP, MCPServerUnreachable
 from open_webui.utils.memory import (
     add_memory_context,
     memory_context_enabled,
@@ -3377,8 +3377,12 @@ async def execute_tool_call(form_data, metadata, event_caller, tool_call, histor
             # fork: a lead's media job pauses its sub-agents at their next model request until it ends
             from open_webui.utils.subagent_media import media_job
 
-            async with media_job(metadata, tool, name) as job:
-                result = await function(**params)
+            step_token = MCP_TOOL_STEP.set(tool_call.get('step'))  # fork: the call's model step, for MCP servers
+            try:
+                async with media_job(metadata, tool, name) as job:
+                    result = await function(**params)
+            finally:
+                MCP_TOOL_STEP.reset(step_token)
             paused = job.paused
         finally:
             tool_call['ended_at'] = time.time()
@@ -6210,6 +6214,7 @@ async def streaming_chat_response_handler(response, ctx):
                     # fork: a reply cut off at its output limit may try again with smaller calls
                     cut_off = any(call.get('execution_error') == CUT_OFF_CALL_ERROR for call in round_calls)
                     cut_off_replies = cut_off_replies + 1 if cut_off else 0
+                    round_step = output_id('step')  # fork: one id for the calls of this model response
                     for tool_call in round_calls:
                         error = tool_call.get('execution_error') or resolve_tool_call(
                             tool_call, metadata.get('tools', {})
@@ -6227,6 +6232,7 @@ async def streaming_chat_response_handler(response, ctx):
                             arguments=function.get('arguments', '{}'),
                             status='failed' if error else item.get('status', 'in_progress'),
                         )
+                        item.setdefault('step', round_step)  # fork: MCP servers see it as _meta (MCP_TOOL_STEP)
                         if cut_off:
                             item['cut_off'] = True  # fork: not a failed try for tool_repetition_error
                         tool = metadata.get('tools', {}).get(item['name'])
